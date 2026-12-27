@@ -9,7 +9,7 @@ from datetime import datetime
 from typing import Annotated, Any, TypeVar
 
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
-from sqlalchemy.exc import DBAPIError
+from sqlalchemy.exc import DataError, IntegrityError, SQLAlchemyError
 from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response, StreamingResponse
@@ -46,8 +46,11 @@ logger = logging.getLogger(__name__)
 M = TypeVar("M", bound=BaseModel)
 Handler = Callable[[Server, Request], Awaitable[Response]]
 
-_BODY_OVERHEAD_BYTES = 6_000_000  # room for 500 log lines of 10,000 characters
+_BODY_OVERHEAD_BYTES = 6_000_000  # room for the logs and the error of a run
+_MAX_SCANNED_RUNS = 1_000
 _FOLLOW_SECONDS = 60
+NEXT_HEADER = "Stafett-Next"
+"""Header with the value of `before` for the next page of runs. A page can be short although others follow."""
 
 
 class ApiError(Exception):
@@ -177,9 +180,16 @@ class Api:
                 if isinstance(exc, kind):
                     return _error(status, code, str(exc))
             raise
-        except DBAPIError as exc:
-            logger.warning("The database refused a request: %s", exc)
+        except (DataError, IntegrityError) as exc:
+            logger.warning("The database refused the data of a request: %s", exc)
+            return _error(422, "invalid", "The database refused the data")
+        except (SQLAlchemyError, OSError) as exc:
+            # A database that does not accept connections raises OSError, not an error of SQLAlchemy.
+            logger.warning("The database did not process a request: %s: %s", type(exc).__name__, exc)
             return _error(503, "database", "The database is not available")
+        except Exception:
+            logger.exception("A request to %s failed", request.url.path)
+            return _error(500, "internal", "The server could not process the request")
 
 
 # Worker API
@@ -242,7 +252,7 @@ async def _complete(server: Server, request: Request, identity: WorkerIdentity) 
         body.attempt,
         body.outcome,
         result=body.result,
-        error=body.error,
+        error=body.error.model_dump() if body.error else None,
         progress=body.progress,
         logs=[log.model_dump() for log in body.logs],
     )
@@ -327,7 +337,13 @@ async def _require(
         raise PermissionDeniedError(f"You may not {action} this")
 
 
+def _check_authorize(server: Server) -> None:
+    if server.authorize is None:
+        raise PermissionDeniedError("The application has not configured who may use runs")
+
+
 async def _run_for(server: Server, request: Request, action: Action) -> Run:
+    _check_authorize(server)
     run = await server.engine.get_run(request.path_params["run_id"])
     await _require(server, request, action, run=run)
     return run
@@ -348,13 +364,15 @@ def _limit(query: Mapping[str, str]) -> int:
 
 async def _list_runs(server: Server, request: Request) -> Response:
     query = request.query_params
-    if server.authorize is None:
-        raise PermissionDeniedError("The application has not configured who may view runs")
+    _check_authorize(server)
     limit = _limit(query)
+    page_size = max(limit, 100)
+    scanned = 0
+    more = True
     before = query.get("before")
     visible: list[Run] = []
     # Runs that the user may not view must not shorten the page, or the user cannot reach the next one.
-    while len(visible) < limit:
+    while more and len(visible) < limit and scanned < _MAX_SCANNED_RUNS:
         page = await server.engine.list_runs(
             task=query.get("task"),
             state=RunState(query["state"]) if query.get("state") in list(RunState) else _no_state(query.get("state")),
@@ -367,14 +385,19 @@ async def _list_runs(server: Server, request: Request) -> Response:
             created_after=_time(query.get("created_after")),
             created_before=_time(query.get("created_before")),
             top_level=query.get("top_level") == "true",
-            limit=limit,
+            limit=page_size,
             before=before,
         )
+        scanned += len(page)
         visible += [run for run in page if await _allowed(server, request, "view", run=run)]
-        if len(page) < limit:
-            break
-        before = page[-1].id
-    return _models(visible[:limit])
+        more = len(page) == page_size
+        before = page[-1].id if page else before
+    response = _models(visible[:limit])
+    if len(visible) > limit:
+        response.headers[NEXT_HEADER] = visible[limit - 1].id
+    elif more and before is not None:
+        response.headers[NEXT_HEADER] = before
+    return response
 
 
 def _no_state(value: str | None) -> None:
@@ -415,14 +438,19 @@ async def _get_attempts(server: Server, request: Request) -> Response:
 
 async def _follow(server: Server, request: Request) -> Response:
     run = await _run_for(server, request, "view")
+    # A browser sends this header when it reconnects, and must not receive the same logs again.
+    last_event = request.headers.get("last-event-id", "")
+    after = int(last_event) if last_event.isascii() and last_event.isdigit() and len(last_event) < 19 else 0
 
     async def updates() -> AsyncGenerator[str]:
-        stream = server.follow(run.id)
+        stream = server.follow(run.id, after)
+        last_log = after
         try:
             # A stream without end would prevent the web server from stopping. The browser reconnects.
             async with asyncio.timeout(_FOLLOW_SECONDS):
                 async for update in stream:
-                    yield f"event: update\ndata: {update.model_dump_json()}\n\n"
+                    last_log = update.logs[-1].id if update.logs else last_log
+                    yield f"id: {last_log}\nevent: update\ndata: {update.model_dump_json()}\n\n"
             yield "event: end\ndata: {}\n\n"
         except TimeoutError:
             yield ": reconnect\n\n"

@@ -7,7 +7,7 @@ from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from typing import Any, Literal, TypeAlias
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 JSONData: TypeAlias = Any
 """Data that JSON can represent. Python has no exact type for it."""
@@ -250,3 +250,9 @@ class Settings(BaseModel):
     max_payload_bytes: int = Field(default=1_000_000, ge=1_000)
     keep_runs: timedelta | None = timedelta(days=30)
     keep_events: timedelta | None = timedelta(days=30)
+
+    @model_validator(mode="after")
+    def _check_durations(self) -> "Settings":
+        if self.report_interval_seconds * 2 > self.lease_seconds:
+            raise ValueError("lease_seconds must be at least twice report_interval_seconds, or workers lose their runs")
+        return self

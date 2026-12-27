@@ -4,9 +4,9 @@ from typing import Any
 from uuid import UUID
 
 import pytest
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, SecretStr, ValidationError
 
-from stafett import InvalidInputError, RunContext, TaskApp, TaskDefinitionError
+from stafett import InvalidInputError, RunContext, Settings, TaskApp, TaskDefinitionError
 
 
 class Mode(StrEnum):
@@ -128,3 +128,30 @@ def test_two_tasks_cannot_have_the_same_name() -> None:
     other.task()(deploy)
     with pytest.raises(TaskDefinitionError):
         tasks.include(other)
+
+
+class Aliased(BaseModel):
+    device_id: int = Field(alias="deviceId")
+
+
+def test_models_with_aliases_are_inputs_and_results() -> None:
+    async def work(ctx: RunContext, value: Aliased) -> Aliased:
+        return value
+
+    task = TaskApp().task()(work)
+    value = Aliased(deviceId=1)
+
+    assert task.parse(task.bind((value,), {})) == {"value": value}
+    assert task.parse_result(task.dump_result(value)) == value
+
+
+def test_secret_inputs_are_refused() -> None:
+    async def work(ctx: RunContext, password: SecretStr) -> None: ...
+
+    with pytest.raises(TaskDefinitionError, match="secret"):
+        TaskApp().task()(work)
+
+
+def test_settings_that_lose_every_run_are_refused() -> None:
+    with pytest.raises(ValidationError, match="lease_seconds"):
+        Settings(lease_seconds=5, report_interval_seconds=5)

@@ -137,6 +137,7 @@ async def test_api_is_closed_without_a_permission_function(tasks: TaskApp[Any], 
 
         assert (await client.get("/runs")).status_code == 403
         assert (await client.get(f"/runs/{run.id}")).status_code == 403
+        assert (await client.get("/runs/unknown")).status_code == 403
         assert (await client.post("/runs", json={"task": "work"})).status_code == 403
 
 
@@ -204,3 +205,38 @@ async def test_operator_uses_the_api(harness: Harness, tasks: TaskApp[Any]) -> N
         assert (await client.delete(f"/schedules/{schedule.id}")).status_code == 204
         event = (await client.get("/events", params={"name": "stafett.run.blocked"})).json()[0]
         assert (await client.get(f"/events/{event['id']}")).json()["matches"] == []
+
+
+async def test_search_for_visible_runs_is_limited(
+    harness: Harness, tasks: TaskApp[Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("stafett._http._MAX_SCANNED_RUNS", 100)
+    mine = await tasks.start(tasks.tasks["work"], context={"user": "ann"})
+    for _ in range(120):
+        await tasks.start(tasks.tasks["work"], context={"user": "bob"})
+
+    async with _client(tasks, "ann") as ann:
+        first = await ann.get("/runs", params={"limit": 1})
+        assert first.json() == []
+        second = await ann.get("/runs", params={"limit": 1, "before": first.headers["stafett-next"]})
+
+    assert [run["id"] for run in second.json()] == [mine.id]
+    assert "stafett-next" not in second.headers
+
+
+async def test_reconnected_stream_does_not_repeat_logs(harness: Harness, tasks: TaskApp[Any]) -> None:
+    async with _client(tasks) as client, tasks.in_process_worker():
+        run = await tasks.wait((await tasks.start(tasks.tasks["work"])).id, 10)
+        first = await client.get(f"/runs/{run.id}/follow")
+        last = first.text.split("\n", 1)[0].removeprefix("id: ")
+        second = await client.get(f"/runs/{run.id}/follow", headers={"last-event-id": last})
+
+    assert "finished 3" in first.text
+    assert "finished 3" not in second.text
+
+
+async def test_filter_on_a_boolean(harness: Harness, tasks: TaskApp[Any]) -> None:
+    runs = [await tasks.start(tasks.tasks["work"], context={"urgent": value}) for value in (True, False)]
+
+    for run, value in zip(runs, ("true", "false"), strict=True):
+        assert [found.id for found in await tasks.list_runs(context={"urgent": value})] == [run.id]

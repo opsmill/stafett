@@ -3,7 +3,7 @@
 from datetime import datetime
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field
 
 from ._models import Event, LogLevel, Progress, Run
 
@@ -12,9 +12,14 @@ PROTOCOL_HEADER = "Stafett-Protocol"
 MAX_WAIT_SECONDS = 30
 MAX_LOGS = 500
 MAX_LOG_LENGTH = 10_000
+MAX_LOG_BYTES = 4_000_000
+MAX_ERROR_TYPE_LENGTH = 500
+MAX_ERROR_LENGTH = 10_000
+MAX_TRACEBACK_LENGTH = 20_000
 
 Name = Annotated[str, Field(min_length=1, max_length=200)]
 Key = Annotated[str, Field(min_length=1, max_length=500)]
+Text = Annotated[str, AfterValidator(lambda text: text.replace("\0", ""))]
 Wait = Annotated[float, Field(ge=0, le=MAX_WAIT_SECONDS)]
 
 
@@ -27,7 +32,7 @@ class LogLine(_Request):
 
     time: datetime
     level: LogLevel = "info"
-    message: Annotated[str, Field(max_length=MAX_LOG_LENGTH)]
+    message: Annotated[Text, Field(max_length=MAX_LOG_LENGTH)]
 
 
 class ClaimRequest(_Request):
@@ -56,12 +61,20 @@ class ReportResponse(BaseModel):
     cancel_requested: bool
 
 
+class TaskError(_Request):
+    """Why the function of a task failed."""
+
+    type: Annotated[Text, Field(max_length=MAX_ERROR_TYPE_LENGTH)]
+    message: Annotated[Text, Field(max_length=MAX_ERROR_LENGTH)]
+    traceback: Annotated[Text, Field(max_length=MAX_TRACEBACK_LENGTH)] | None = None
+
+
 class CompleteRequest(ReportRequest):
     """A worker reports how an attempt ended."""
 
     outcome: Literal["succeeded", "failed", "cancelled", "returned"]
     result: Any = None
-    error: dict[str, Any] | None = None
+    error: TaskError | None = None
 
 
 class ChildRequest(_Request):
@@ -110,4 +123,5 @@ class Assignment(BaseModel):
     timeout: float | None
     lease_seconds: float
     report_interval_seconds: float
+    max_payload_bytes: int = 1_000_000
     event: Event | None

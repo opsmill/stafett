@@ -8,7 +8,7 @@ from datetime import datetime
 from sqlalchemy import select
 
 from ._errors import ConfigurationError, InvalidInputError, NotFoundError
-from .plugins import Storage, WorkerAuth, WorkerIdentity
+from .plugins import IN_PROCESS_IDENTITY, Storage, WorkerAuth, WorkerIdentity
 
 __all__ = ["WorkerTokens"]
 
@@ -62,6 +62,8 @@ class WorkerTokens(WorkerAuth):
         storage, clock = self._bound()
         if not name or len(name) > 200:
             raise InvalidInputError("The name of a worker token must have 1 to 200 characters")
+        if name == IN_PROCESS_IDENTITY:
+            raise InvalidInputError(f"The name {name!r} is reserved for the worker inside the application process")
         token = TOKEN_PREFIX + secrets.token_urlsafe(32)
         values = {
             "name": name,

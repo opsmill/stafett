@@ -8,7 +8,6 @@ Rules that keep concurrent changes correct:
 """
 
 import asyncio
-import json
 import logging
 from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager
@@ -21,16 +20,18 @@ from sqlalchemy import ColumnElement, String, Table, and_, case, cast, delete, f
 from sqlalchemy import event as sqlalchemy_event
 from sqlalchemy.engine import RowMapping
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession
+from sqlalchemy.orm import Session as SyncSession
 
 from ._errors import (
+    ConfigurationError,
     InvalidInputError,
     InvalidStateError,
     LeaseLostError,
     NotFoundError,
     PermissionDeniedError,
     RunCancelledError,
-    StafettError,
 )
+from ._json import encode_json
 from ._models import (
     FINISHED_STATES,
     Attempt,
@@ -117,7 +118,14 @@ def run_signal(run_id: str) -> str:
 def _limit_text(name: str, value: str | None, limit: int) -> str | None:
     if value is not None and len(value) > limit:
         raise InvalidInputError(f"{name} is longer than {limit} characters")
+    if value is not None:
+        encode_json(name, value)
     return value
+
+
+def _concurrency_slot(task: Task[Any, Any], inputs: Mapping[str, Any]) -> tuple[str | None, int | None]:
+    key, limit = task.concurrency_slot(inputs)
+    return _limit_text("The value of the concurrency key", key, 700), limit
 
 
 class Engine:
@@ -157,13 +165,19 @@ class Engine:
         tx = Transaction(connection, self.clock())
         yield tx
         if isinstance(session, AsyncSession):
+            announced = False
 
-            def committed(_: object) -> None:
+            def committed(sync_session: SyncSession) -> None:
+                # SQLAlchemy also calls this function when a savepoint ends, which commits nothing yet.
+                nonlocal announced
+                if announced or sync_session.in_nested_transaction():
+                    return
+                announced = True
                 task = asyncio.get_running_loop().create_task(self._after_commit(tx))
                 self._after_commit_tasks.add(task)
                 task.add_done_callback(self._after_commit_tasks.discard)
 
-            sqlalchemy_event.listen(session.sync_session, "after_commit", committed, once=True)
+            sqlalchemy_event.listen(session.sync_session, "after_commit", committed)
 
     async def _after_commit(self, tx: Transaction) -> None:
         for name in tx.signals:
@@ -192,14 +206,7 @@ class Engine:
 
     def check_json(self, name: str, value: JSONData) -> JSONData:
         """Refuse data that JSON cannot represent or that is too large."""
-        try:
-            text = json.dumps(value, allow_nan=False)
-        except (TypeError, ValueError) as exc:
-            raise InvalidInputError(f"{name} cannot be converted to JSON: {exc}") from exc
-        if len(text.encode()) > self.settings.max_payload_bytes:
-            raise InvalidInputError(f"{name} is larger than {self.settings.max_payload_bytes} bytes")
-        if "\\u0000" in text:
-            raise InvalidInputError(f"{name} contains a NUL character, which PostgreSQL cannot store")
+        encode_json(name, value, self.settings.max_payload_bytes)
         return value
 
     # Starting runs
@@ -226,7 +233,7 @@ class Engine:
         """Insert a run. Return None when a run with the same key exists."""
         self.check_json(f"The inputs of task {task.name!r}", inputs)
         options = task.options
-        concurrency_key, concurrency_limit = task.concurrency_slot(inputs)
+        concurrency_key, concurrency_limit = _concurrency_slot(task, inputs)
         run_id = run_id or new_id()
         available_at = available_at or tx.now
         values = {
@@ -245,7 +252,7 @@ class Engine:
             "root_id": parent["root_id"] if parent else run_id,
             "child_key": _limit_text("The key", child_key, 500),
             "parent_attempt": parent["attempt"] if parent else None,
-            "concurrency_key": _limit_text("The value of the concurrency key", concurrency_key, 700),
+            "concurrency_key": concurrency_key,
             "concurrency_limit": concurrency_limit,
             "attempt": 0,
             "confirmed": False,
@@ -414,6 +421,7 @@ class Engine:
                 timeout=row["timeout"],
                 lease_seconds=self.settings.lease_seconds,
                 report_interval_seconds=self.settings.report_interval_seconds,
+                max_payload_bytes=self.settings.max_payload_bytes,
                 event=Event.model_validate(dict(event)) if event else None,
             )
 
@@ -659,6 +667,8 @@ class Engine:
             row = await self._leased(tx, identity, run_id, attempt)
             # A worker can add fields to the context of its run, but not replace them.
             merged = {**context, **row["context"]}
+            if context:
+                merged = self.check_context(merged)
             event = await self._insert_event(tx, name, resource, payload, merged, run=row, key=key)
             if event is not None:
                 return event.id
@@ -1000,6 +1010,7 @@ class Engine:
                 mapping = code_trigger.inputs if code_trigger else load_mapping(row["inputs"] or {})
                 inputs = self.task(row["task"]).bind((), map_inputs(event, mapping))
                 self.check_json("The inputs", inputs)
+                _concurrency_slot(self.task(row["task"]), inputs)
                 match.update(outcome="started", run_id=new_id())
             except Exception as exc:  # the mapping is application code
                 match["outcome"] = "invalid"
@@ -1074,9 +1085,15 @@ class Engine:
                 }
                 new = {"name": trigger.name, "enabled": True, **values}
                 if not await self.storage.insert_or_ignore(tx.connection, triggers, new):
-                    await tx.connection.execute(
-                        triggers.update().where(triggers.c.name == trigger.name).values(**values)
+                    result = await tx.connection.execute(
+                        triggers.update()
+                        .where(triggers.c.name == trigger.name, triggers.c.source == "code")
+                        .values(**values)
                     )
+                    if result.rowcount == 0:
+                        raise ConfigurationError(
+                            f"A trigger named {trigger.name!r} was created at runtime. Rename the one in the code"
+                        )
 
     async def create_trigger(
         self, name: str, pattern: EventPattern, task: Task[Any, Any], inputs: Mapping[str, Any]
@@ -1202,6 +1219,8 @@ class Engine:
             changes: dict[str, Any] = {}
             if recurrence is not None:
                 changes = {**_recurrence_values(recurrence), "next_at": recurrence.first(tx.now)}
+                if row["next_at"] is None:
+                    changes["enabled"] = True  # The schedule was finished, not paused.
             elif enabled and not row["enabled"]:
                 current = _recurrence(row)
                 if row["next_at"] is None:
@@ -1238,27 +1257,41 @@ class Engine:
             statement = select(func.min(schedules.c.next_at)).where(schedules.c.enabled.is_(True))
             return (await connection.execute(statement)).scalar()
 
+    async def _due_schedule(self, connection: AsyncConnection, failed: Sequence[str], *, lock: bool) -> Any:  # noqa: ANN401
+        schedules = self.t.schedules
+        statement = (
+            select(schedules)
+            .where(schedules.c.enabled.is_(True), schedules.c.next_at <= self.clock(), schedules.c.id.not_in(failed))
+            .order_by(schedules.c.next_at)
+            .limit(1)
+        )
+        if lock:
+            statement = statement.with_for_update(skip_locked=True)
+        return (await connection.execute(statement)).mappings().first()
+
     async def start_due_schedules(self) -> int:
         """Start the task of each schedule that is due. Return the number of schedules."""
-        schedules = self.t.schedules
         count = 0
+        failed: list[str] = []
         while True:
-            due_at = await self.next_schedule_time()
-            if due_at is None or due_at > self.clock():
-                return count
-            async with self.transaction() as tx:
-                statement = (
-                    select(schedules)
-                    .where(schedules.c.enabled.is_(True), schedules.c.next_at <= tx.now)
-                    .order_by(schedules.c.next_at)
-                    .limit(1)
-                    .with_for_update(skip_locked=True)
-                )
-                row = (await tx.connection.execute(statement)).mappings().first()
-                if row is None:
+            async with self.storage.read() as connection:
+                if await self._due_schedule(connection, failed, lock=False) is None:
                     return count
-                await self._start_schedule(tx, row)
-                count += 1
+            schedule_id: str | None = None
+            try:
+                async with self.transaction() as tx:
+                    row = await self._due_schedule(tx.connection, failed, lock=True)
+                    if row is None:
+                        return count
+                    schedule_id = row["id"]
+                    await self._start_schedule(tx, row)
+                    count += 1
+            except Exception:
+                if schedule_id is None:
+                    raise
+                # The other schedules must not wait for this one. The next call tries it again.
+                logger.exception("Schedule %s could not be processed", schedule_id)
+                failed.append(schedule_id)
 
     async def _start_schedule(self, tx: Transaction, row: RowMapping) -> None:
         late = tx.now - row["next_at"] > timedelta(seconds=self.settings.schedule_grace_seconds)
@@ -1271,7 +1304,13 @@ class Engine:
         else:
             try:
                 task = self.task(row["task"])
-                inputs = task.bind_json(row["inputs"])
+                inputs = self.check_json("The inputs", task.bind_json(row["inputs"]))
+                _concurrency_slot(task, inputs)
+                outcome = "started"
+            except Exception:  # A validator of an input is application code.
+                logger.exception("Schedule %s could not start task %s", row["id"], row["task"])
+                outcome = "invalid"
+            else:
                 seconds = row["start_within_seconds"]
                 await self.insert_run(
                     tx,
@@ -1281,10 +1320,6 @@ class Engine:
                     schedule_id=row["id"],
                     start_within=timedelta(seconds=seconds) if seconds is not None else None,
                 )
-                outcome = "started"
-            except StafettError:
-                logger.exception("Schedule %s could not start task %s", row["id"], row["task"])
-                outcome = "invalid"
         following = _recurrence(row).after(row["next_at"], tx.now)
         schedules = self.t.schedules
         await tx.connection.execute(
@@ -1331,7 +1366,7 @@ class Engine:
         equal = {"task": task, "state": state, "resource": resource, "event_id": event_id, "schedule_id": schedule_id}
         conditions += [runs.c[name] == value for name, value in equal.items() if value is not None]
         for name, value in (context or {}).items():
-            conditions.append(cast(runs.c.context[name].as_string(), String) == str(value))
+            conditions.append(_context_filter(runs.c.context[name], str(value)))
         if created_after is not None:
             conditions.append(runs.c.created_at >= created_after)
         if created_before is not None:
@@ -1454,6 +1489,11 @@ class Engine:
             )
             count += await self._delete_batches(old_events, self._delete_events)
         async with self.transaction() as tx:
+            if self.settings.keep_runs is not None:
+                # A schedule with a key remains, because the next declaration would start it again.
+                finished = and_(t.schedules.c.next_at.is_(None), t.schedules.c.key.is_(None))
+                old = t.schedules.c.last_at < tx.now - self.settings.keep_runs
+                await tx.connection.execute(delete(t.schedules).where(finished, old))
             await tx.connection.execute(delete(t.workers).where(t.workers.c.last_seen_at < tx.now - _KEEP_WORKERS))
         return count
 
@@ -1479,6 +1519,14 @@ class Engine:
         matches: Table = self.t.trigger_matches
         await connection.execute(delete(matches).where(matches.c.event_id.in_(event_ids)))
         await connection.execute(delete(self.t.events).where(self.t.events.c.id.in_(event_ids)))
+
+
+def _context_filter(field: Any, value: str) -> ColumnElement[bool]:  # noqa: ANN401 - SQLAlchemy
+    condition = cast(field.as_string(), String) == value
+    if value in ("true", "false"):
+        # SQLite returns 1 or 0 for a boolean.
+        condition = or_(condition, field.as_boolean().is_(value == "true"))
+    return condition
 
 
 def _run(row: Mapping[str, Any]) -> Run:

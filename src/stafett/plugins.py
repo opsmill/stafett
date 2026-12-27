@@ -15,6 +15,9 @@ from ._errors import ConfigurationError
 if TYPE_CHECKING:
     from .storage import Tables
 
+IN_PROCESS_IDENTITY = "in-process"
+"""Name of the worker inside the application process. No other worker can use it."""
+
 MULTIPLE_SERVERS = "multiple_servers"
 """Capability of a plugin that works when several server processes share it."""
 

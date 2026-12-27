@@ -26,9 +26,14 @@ from ._errors import (
     RunCancelledError,
     StafettError,
 )
+from ._json import clean_text, encode_json
 from ._models import Progress, Run, new_id
 from ._protocol import (
+    MAX_ERROR_LENGTH,
+    MAX_ERROR_TYPE_LENGTH,
+    MAX_LOG_BYTES,
     MAX_LOGS,
+    MAX_TRACEBACK_LENGTH,
     PROTOCOL_HEADER,
     PROTOCOL_VERSION,
     Assignment,
@@ -76,10 +81,16 @@ class WorkerClient:
 
     async def request(self, path: str, body: Mapping[str, Any], seconds: float = _REQUEST_SECONDS) -> bytes | None:
         """Send one request. Return the body of the answer, or None when it has none."""
+        content = encode_json("The request", body)
         try:
             # httpx does not apply its own timeout to the transport inside the application process.
             async with asyncio.timeout(seconds):
-                response = await self._http.post(f"worker/v1{path}", json=body, timeout=seconds)
+                response = await self._http.post(
+                    f"worker/v1{path}",
+                    content=content,
+                    headers={"Content-Type": "application/json"},
+                    timeout=seconds,
+                )
         except (httpx.TransportError, TimeoutError) as exc:
             raise ServerUnavailableError(f"The server did not answer: {type(exc).__name__} {exc}") from exc
         if response.status_code == 204:
@@ -112,7 +123,8 @@ class Execution:
         self._logs: list[LogLine] = []
         self._changed = asyncio.Event()
         self._finished = asyncio.Event()
-        self._waits = 0
+        self.max_payload_bytes = assignment.max_payload_bytes
+        self._waiting: set[asyncio.Task[Any]] = set()
         self._reason: CancelReason | None = None
         self._function: asyncio.Task[None] | None = None
         self._outcome: dict[str, Any] = {}
@@ -136,6 +148,14 @@ class Execution:
             if self._function is not None:
                 self._function.cancel()
 
+    def stop(self, reason: CancelReason) -> asyncio.CancelledError:
+        """Cancel the task function from one of its own calls. Return the error that this call must raise."""
+        if asyncio.current_task() is self._function:
+            self._reason = self._reason or reason
+        else:
+            self.cancel(reason)
+        return asyncio.CancelledError()
+
     async def start_child(self, key: str, task: str, inputs: dict[str, Any]) -> Run:
         """Start a child run."""
         body = {"attempt": self.run.attempt, "key": key, "task": task, "inputs": inputs}
@@ -144,8 +164,12 @@ class Execution:
     async def wait_for_child(self, child_id: str) -> Run:
         """Wait for a child without using an execution slot."""
         body = {"attempt": self.run.attempt, "wait": _CLAIM_WAIT_SECONDS}
-        self._waits += 1
-        if self._waits == 1:
+        current = asyncio.current_task()
+        assert current is not None
+        if self._finished.is_set():
+            raise asyncio.CancelledError
+        self._waiting.add(current)
+        if len(self._waiting) == 1:
             self._worker.change_slots(+1)
         try:
             while True:
@@ -153,18 +177,25 @@ class Execution:
                     path = f"/children/{child_id}/wait"
                     answer = await self._send(path, body, _CLAIM_WAIT_SECONDS + _REQUEST_SECONDS)
                 except (LeaseLostError, RunCancelledError) as exc:
-                    self.cancel("lost" if isinstance(exc, LeaseLostError) else "cancelled")
-                    await asyncio.Event().wait()
-                    raise
+                    raise self.stop("lost" if isinstance(exc, LeaseLostError) else "cancelled") from None
                 run = Run.model_validate_json(answer)
                 if run.state.finished:
                     return run
         finally:
             # The run continues at once, even when other runs use all slots. If it waited for a slot,
             # two parents could wait for each other.
-            self._waits -= 1
-            if self._waits == 0:
-                self._worker.change_slots(-1)
+            if current in self._waiting:
+                self._waiting.remove(current)
+                if not self._waiting:
+                    self._worker.change_slots(-1)
+
+    def _end_waits(self) -> None:
+        """Cancel what the function left behind, for example the other calls of `asyncio.gather` after an error."""
+        waiting, self._waiting = self._waiting, set()
+        if waiting:
+            self._worker.change_slots(-1)
+        for task in waiting:
+            task.cancel()
 
     async def publish(
         self, key: str, name: str, resource: str | None, payload: dict[str, Any], context: dict[str, Any]
@@ -182,6 +213,7 @@ class Execution:
 
     async def _send(self, path: str, body: Mapping[str, Any], seconds: float = _REQUEST_SECONDS) -> bytes:
         """Send a request, and repeat it while the lease is valid. Every request can be repeated safely."""
+        first_failure: float | None = None
         while True:
             try:
                 answer = await self._client.request(self._path + path, body, seconds)
@@ -190,6 +222,9 @@ class Execution:
             except ServerUnavailableError as exc:
                 if time.monotonic() >= self._lease_ends:
                     raise LeaseLostError(f"The lease of run {self.run.id} ended: {exc}") from exc
+                first_failure = first_failure or time.monotonic()
+                if time.monotonic() - first_failure >= self._assignment.lease_seconds:
+                    raise  # Reports succeed but this request does not, so repeating it does not help.
                 await asyncio.sleep(_RETRY_SECONDS)
 
     # Execution
@@ -198,7 +233,7 @@ class Execution:
         """Confirm the run, execute the function and report the outcome."""
         if not await self._confirm():
             return
-        reporter = asyncio.create_task(self._report_regularly())
+        reporter = asyncio.create_task(self._report_until_finished())
         self._function = asyncio.create_task(self._call(task, resources))
         if self._reason is not None:
             self._function.cancel()
@@ -207,6 +242,7 @@ class Execution:
         finally:
             self._finished.set()
             self._changed.set()
+            self._end_waits()
             await reporter
         if self._function.cancelled():
             # The cancellation arrived before the first line of the function.
@@ -250,9 +286,22 @@ class Execution:
         if self._progress is not None:
             body["progress"] = self._progress.model_dump(mode="json")
             self._progress = None
-        body["logs"] = [line.model_dump(mode="json") for line in self._logs[:MAX_LOGS]]
-        del self._logs[:MAX_LOGS]
+        body["logs"] = []
+        size = 0
+        while self._logs and len(body["logs"]) < MAX_LOGS:
+            size += len(self._logs[0].message.encode()) + 100
+            if size > MAX_LOG_BYTES:
+                break
+            body["logs"].append(self._logs.pop(0).model_dump(mode="json"))
         return body
+
+    async def _report_until_finished(self) -> None:
+        try:
+            await self._report_regularly()
+        except Exception:
+            # Without reports, the lease ends and another worker can receive the run.
+            logger.exception("Run %s stops, because its reports failed", self.run.id)
+            self.cancel("lost")
 
     async def _report_regularly(self) -> None:
         body: dict[str, Any] | None = None
@@ -281,8 +330,10 @@ class Execution:
                 await self._pause(_RETRY_SECONDS)
                 continue
             except InvalidInputError as exc:
-                logger.warning("The server refused a report of run %s: %s", self.run.id, exc)
-                body = None
+                logger.warning("The server refused the progress and logs of run %s: %s", self.run.id, exc)
+                if body.keys() == {"attempt"}:
+                    raise
+                body = {"attempt": self.run.attempt}  # The lease must be renewed all the same.
                 continue
             except StafettError as exc:
                 logger.warning("Run %s stops: %s", self.run.id, exc)
@@ -294,7 +345,7 @@ class Execution:
             if ReportResponse.model_validate_json(answer).cancel_requested:
                 self.cancel("cancelled")
             await self._pause(_MIN_REPORT_GAP_SECONDS)
-        if body is not None and body["logs"]:
+        if body is not None and body.get("logs"):
             self._logs[:0] = [LogLine.model_validate(line) for line in body["logs"]]
 
     async def _pause(self, seconds: float) -> None:
@@ -309,25 +360,45 @@ class Execution:
         if self._reason == "lost" and self._outcome["outcome"] == "cancelled":
             return
         try:
-            while len(self._logs) > MAX_LOGS:
-                await self._send("/report", self._take_report())
-            body = {**self._take_report(), **self._outcome}
+            report = self._take_report()
+            while self._logs:
+                await self._send_without_error("/report", report)
+                report = self._take_report()
+            if await self._send_without_error("/complete", {**report, **self._outcome}):
+                return
+            # The progress and the logs must not decide the outcome.
             try:
-                await self._send("/complete", body)
+                await self._send("/complete", {"attempt": self.run.attempt, **self._outcome})
             except InvalidInputError as exc:
                 await self._send("/complete", {"attempt": self.run.attempt, **_failure(exc)})
         except StafettError as exc:
             logger.warning("The server did not accept the outcome of run %s: %s", self.run.id, exc)
 
+    async def _send_without_error(self, path: str, body: Mapping[str, Any]) -> bool:
+        """Send a request. Return False when the server refuses its data."""
+        try:
+            await self._send(path, body)
+        except InvalidInputError as exc:
+            logger.warning("The server refused data of run %s: %s", self.run.id, exc)
+            return False
+        return True
+
 
 def _failure(exc: BaseException) -> dict[str, Any]:
     text = "".join(traceback.format_exception(exc))
     error = {
-        "type": type(exc).__name__,
-        "message": str(exc).replace("\0", "")[:10_000],
-        "traceback": text.replace("\0", "")[-20_000:],
+        "type": clean_text(type(exc).__name__, MAX_ERROR_TYPE_LENGTH),
+        "message": clean_text(_message(exc), MAX_ERROR_LENGTH),
+        "traceback": clean_text(text[-MAX_TRACEBACK_LENGTH:], MAX_TRACEBACK_LENGTH),
     }
     return {"outcome": "failed", "error": error}
+
+
+def _message(exc: BaseException) -> str:
+    try:
+        return str(exc)
+    except Exception:  # The error class is application code.
+        return "The error has no readable message"
 
 
 def _cancelled(reason: CancelReason | None) -> dict[str, Any]:
@@ -359,6 +430,8 @@ class Worker:
         self._slots_changed = asyncio.Event()
         self._executions: dict[Execution, asyncio.Task[None]] = {}
         self._stopping = asyncio.Event()
+        self.ready = asyncio.Event()
+        """Set when the resources of the tasks are available."""
         self._given_resources = resources
         if not self.tasks:
             logger.warning("No declared task uses the queues %s", ", ".join(self.queues))
@@ -383,6 +456,7 @@ class Worker:
                     resources[id(task.app)] = self._given_resources[task.app]
                 else:
                     resources[id(task.app)] = await stack.enter_async_context(task.app.resources())
+            self.ready.set()
             claims = asyncio.create_task(self._claim_regularly(resources))
             stopping = asyncio.create_task(self._stopping.wait())
             try:
@@ -423,25 +497,28 @@ class Worker:
             "slots": self.slots,
             "wait": _CLAIM_WAIT_SECONDS,
         }
-        while True:
+        while not self._stopping.is_set():
             while self._free <= 0:
                 self._slots_changed.clear()
                 await self._slots_changed.wait()
             sent_at = time.monotonic()
             try:
                 answer = await self.client.request("/claim", body, _CLAIM_WAIT_SECONDS + _REQUEST_SECONDS)
-            except ServerUnavailableError as exc:
-                logger.warning("The worker cannot reach the server and tries again in %.0f s: %s", backoff, exc)
+                assignment = Assignment.model_validate_json(answer) if answer is not None else None
+            except (ConfigurationError, PermissionDeniedError):
+                raise  # Only a person can correct the token, the queues or the version.
+            except Exception as exc:
+                logger.warning("The worker received no work and tries again in %.0f s: %s", backoff, exc)
                 await asyncio.sleep(backoff * random.uniform(0.5, 1))
                 backoff = min(backoff * 2, _MAX_BACKOFF_SECONDS)
                 continue
             backoff = _RETRY_SECONDS
-            if answer is None:
+            if assignment is None:
                 # Without this pause, a server that is stopping would be asked again without end.
                 if time.monotonic() - sent_at < _RETRY_SECONDS:
                     await asyncio.sleep(_RETRY_SECONDS)
                 continue
-            self._spawn(Assignment.model_validate_json(answer), sent_at, resources)
+            self._spawn(assignment, sent_at, resources)
 
     def _spawn(self, assignment: Assignment, claimed_at: float, resources: Mapping[int, Any]) -> None:
         task = self.tasks[assignment.run.task]
@@ -467,7 +544,7 @@ class InProcessTransport(httpx.AsyncBaseTransport):
     """
 
     def __init__(self, app: Callable[..., Awaitable[None]]) -> None:
-        self._transport = httpx.ASGITransport(app=app)
+        self._transport = httpx.ASGITransport(app=app, raise_app_exceptions=False)
         self._requests: set[asyncio.Task[httpx.Response]] = set()
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:

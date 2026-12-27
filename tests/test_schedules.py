@@ -1,9 +1,10 @@
 import asyncio
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Annotated, Any
 from zoneinfo import ZoneInfo
 
 import pytest
+from pydantic import AfterValidator
 
 from stafett import InvalidInputError, InvalidStateError, RunContext, RunState, TaskApp
 from stafett._models import MissedRule
@@ -201,3 +202,68 @@ def test_cron_keeps_the_local_time_when_the_offset_changes() -> None:
 def test_incorrect_times_are_refused(options: dict[str, Any]) -> None:
     with pytest.raises(InvalidInputError):
         Recurrence(**options)
+
+
+async def test_error_of_one_schedule_does_not_stop_others(
+    tasks: TaskApp[Any], storage: Storage, clock: Clock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with running(tasks, storage, clock) as harness:
+        broken = await tasks.schedule(tasks.tasks["check"], "broken", every=HOUR)
+        await tasks.schedule(tasks.tasks["check"], "paris", every=HOUR + timedelta(seconds=1))
+        clock.advance(HOUR + timedelta(seconds=1))
+        start = harness.engine._start_schedule
+
+        async def fail_for_the_first(tx: Any, row: Any) -> None:  # noqa: ANN401
+            await start(tx, row)
+            if row["id"] == broken.id:
+                raise RuntimeError
+
+        with monkeypatch.context() as patch:
+            patch.setattr(harness.engine, "_start_schedule", fail_for_the_first)
+            await harness.engine.start_due_schedules()
+        assert [run.inputs["site"] for run in await tasks.list_runs()] == ["paris"]
+
+        assert await _count(harness, tasks) == 2
+
+
+async def test_error_in_a_validator_is_recorded(tasks: TaskApp[Any], storage: Storage, clock: Clock) -> None:
+    known = {"paris"}
+
+    def check(value: str) -> str:
+        return {name: name for name in known}[value]
+
+    @tasks.task()
+    async def strict(ctx: RunContext, site: Annotated[str, AfterValidator(check)]) -> None: ...
+
+    async with running(tasks, storage, clock) as harness:
+        await tasks.schedule(strict, "paris", every=HOUR)
+        known.clear()
+        clock.advance(HOUR)
+
+        assert await _count(harness, tasks) == 0
+        assert (await tasks.list_schedules())[0].last_outcome == "invalid"
+
+
+async def test_finished_schedule_starts_again_with_a_new_time(
+    tasks: TaskApp[Any], storage: Storage, clock: Clock
+) -> None:
+    async with running(tasks, storage, clock) as harness:
+        schedule = await tasks.schedule(tasks.tasks["check"], "paris", at=clock() + HOUR)
+        clock.advance(HOUR)
+        assert await _count(harness, tasks) == 1
+
+        assert (await tasks.update_schedule(schedule.id, at=clock() + HOUR)).enabled
+        clock.advance(HOUR)
+        assert await _count(harness, tasks) == 2
+
+
+async def test_old_finished_schedules_are_deleted(tasks: TaskApp[Any], storage: Storage, clock: Clock) -> None:
+    async with running(tasks, storage, clock) as harness:
+        await tasks.schedule(tasks.tasks["check"], "paris", at=clock() + HOUR)
+        await tasks.schedule(tasks.tasks["check"], "paris", at=clock() + HOUR, key="kept")
+        clock.advance(HOUR)
+        await harness.server.maintain()
+        clock.advance(timedelta(days=31))
+        await harness.engine.delete_old_records()
+
+        assert [schedule.key for schedule in await tasks.list_schedules()] == ["kept"]

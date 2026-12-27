@@ -15,7 +15,7 @@ from ._engine import EVENTS_SIGNAL, SCHEDULES_SIGNAL, Engine, Registry, run_sign
 from ._errors import ConfigurationError, PermissionDeniedError
 from ._models import Run, RunUpdate, Settings
 from ._protocol import Assignment, ClaimRequest
-from .plugins import MULTIPLE_SERVERS, Delivery, Storage, WorkerAuth, WorkerIdentity
+from .plugins import IN_PROCESS_IDENTITY, MULTIPLE_SERVERS, Delivery, Storage, WorkerAuth, WorkerIdentity
 
 logger = logging.getLogger(__name__)
 
@@ -134,7 +134,9 @@ class Server:
         next_at = await self.engine.next_schedule_time()
         if next_at is None:
             return interval
-        return min(max((next_at - self.engine.clock()).total_seconds(), 0.01), interval)
+        seconds = (next_at - self.engine.clock()).total_seconds()
+        # A schedule that is still due could not be processed, for example because of a database error.
+        return min(seconds if seconds > 0 else self.settings.poll_interval_seconds, interval)
 
     async def maintain(self) -> None:
         """Do once what the maintenance loops do regularly."""
@@ -149,7 +151,7 @@ class Server:
         if secrets.compare_digest(
             headers.get("authorization", "").encode(), f"Internal {self.internal_token}".encode()
         ):
-            return WorkerIdentity(name="in-process", events=None)
+            return WorkerIdentity(name=IN_PROCESS_IDENTITY, events=None)
         if self.worker_auth is None:
             return None
         return await self.worker_auth.authenticate(headers)
@@ -189,7 +191,7 @@ class Server:
     async def stop_worker(self, identity: WorkerIdentity, worker_id: str) -> None:
         """Record that a worker stopped, and end its request for work."""
         await self.engine.stop_worker(identity, worker_id)
-        if identity.name == "in-process":
+        if identity.name == IN_PROCESS_IDENTITY:
             self._stopped_workers.add(worker_id)
 
     async def wait_for_child(
@@ -224,9 +226,9 @@ class Server:
                         return run
                     await listener.wait(self.settings.poll_interval_seconds)
 
-    async def follow(self, run_id: str) -> AsyncGenerator[RunUpdate]:
-        """Yield the run at once, then after each change, until it is finished."""
-        last_log = 0
+    async def follow(self, run_id: str, after: int = 0) -> AsyncGenerator[RunUpdate]:
+        """Yield the run at once, then after each change, until it is finished. Leave out logs up to `after`."""
+        last_log = after
         previous: tuple[Run, list[Run]] | None = None
         with self.engine.signals.listen(run_signal(run_id)) as listener:
             while True:

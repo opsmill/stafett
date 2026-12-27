@@ -256,3 +256,19 @@ async def test_stop_ends_the_request_of_a_remote_worker(harness: Harness, tasks:
         await client.post("/stop", worker_id="w1")
 
         assert await waiting == (204, None)
+
+
+async def test_incorrect_error_of_a_worker_is_refused(harness: Harness, tasks: TaskApp[Any]) -> None:
+    client = Client(tasks, await tasks.create_worker_token("agent", queues=["agent"]))
+    run = await tasks.start(tasks.tasks["collect"])
+    await client.claim()
+
+    for error in ({}, {"type": 1, "message": "m"}, {"type": "E", "message": "m" * 10_001}):
+        status, _ = await client.post(f"/runs/{run.id}/complete", attempt=1, outcome="failed", error=error)
+        assert status == 422
+    assert (await tasks.list_runs())[0].state is RunState.RUNNING
+
+
+async def test_name_of_the_in_process_worker_is_reserved(harness: Harness, tasks: TaskApp[Any]) -> None:
+    with pytest.raises(InvalidInputError):
+        await tasks.create_worker_token("in-process", queues=["agent"])

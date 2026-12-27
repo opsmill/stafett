@@ -10,6 +10,7 @@ from pydantic import PydanticUserError, TypeAdapter, ValidationError
 from pydantic_core import PydanticSerializationError
 
 from ._errors import InvalidInputError, TaskDefinitionError
+from ._json import encode_json
 from ._models import JSONData, WorkerLostRule
 
 if TYPE_CHECKING:
@@ -112,9 +113,22 @@ class Task(Generic[P, T]):
 
     def _adapter(self, annotation: type[Any]) -> TypeAdapter[Any]:
         try:
-            return TypeAdapter[Any](annotation)
+            adapter = TypeAdapter[Any](annotation)
         except PydanticUserError as exc:
             raise TaskDefinitionError(f"Task {self.name!r} has an annotation that cannot be validated: {exc}") from exc
+        try:
+            schema = json.dumps(adapter.json_schema())
+        except (PydanticUserError, TypeError, ValueError):
+            return adapter  # Not every valid type has a JSON schema.
+        if '"format": "password"' in schema:
+            # Pydantic writes asterisks instead of the secret, so the task would receive a wrong value.
+            raise TaskDefinitionError(f"Task {self.name!r} has a secret input or result. Runs are saved as plain text")
+        return adapter
+
+    @staticmethod
+    def _dump(adapter: TypeAdapter[Any], value: object) -> JSONData:
+        # With these options, the JSON data can be validated again into the same value.
+        return adapter.dump_python(adapter.validate_python(value), mode="json", by_alias=True, round_trip=True)
 
     def bind(self, args: tuple[Any, ...], kwargs: Mapping[str, Any]) -> dict[str, Any]:
         """Validate the arguments of a call and return them as JSON data."""
@@ -126,7 +140,7 @@ class Task(Generic[P, T]):
         values: dict[str, Any] = {}
         for name, value in bound.arguments.items():
             try:
-                values[name] = self._inputs[name].dump_python(self._inputs[name].validate_python(value), mode="json")
+                values[name] = self._dump(self._inputs[name], value)
             except (ValidationError, PydanticSerializationError) as exc:
                 raise InvalidInputError(f"Input {name!r} of task {self.name!r} is invalid: {exc}") from exc
         return values
@@ -154,8 +168,8 @@ class Task(Generic[P, T]):
     def dump_result(self, value: object) -> JSONData:
         """Validate a result and return it as JSON data."""
         try:
-            data = self._result.dump_python(self._result.validate_python(value), mode="json")
-            json.dumps(data, allow_nan=False)
+            data = self._dump(self._result, value)
+            encode_json("The result", data)
             return data
         except (ValidationError, PydanticSerializationError, ValueError, TypeError) as exc:
             raise InvalidInputError(f"The result of task {self.name!r} is invalid: {exc}") from exc

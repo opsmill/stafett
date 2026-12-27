@@ -1,12 +1,11 @@
 """What a task function receives."""
 
-import asyncio
-import json
 from collections.abc import Mapping
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, Generic, ParamSpec, TypeVar
 
 from ._errors import ChildRunError, DuplicateKeyError, LeaseLostError, RunCancelledError
+from ._json import clean_text, encode_json
 from ._models import Event, LogLevel, Progress, Run, RunState, utc_now
 from ._protocol import MAX_LOG_LENGTH, LogLine
 from ._tasks import Task
@@ -68,21 +67,22 @@ class RunContext(Generic[ResourcesT]):
         data: Mapping[str, Any] | None = None,
     ) -> None:
         """Report progress. A value that is not given keeps its previous value."""
-        if data is not None:
-            json.dumps(data, allow_nan=False)  # An error must appear here, not later in the report.
         previous = self._progress
-        self._progress = Progress(
+        progress = Progress(
             percent=previous.percent if percent is None else percent,
-            message=previous.message if message is None else message,
+            message=previous.message if message is None else clean_text(message, MAX_LOG_LENGTH),
             step=previous.step if step is None else step,
             data=previous.data if data is None else dict(data),
         )
-        self._execution.report_progress(self._progress)
+        # An error must appear here and not when the worker sends the next report.
+        encode_json("The progress", progress.model_dump(), self._execution.max_payload_bytes)
+        self._progress = progress
+        self._execution.report_progress(progress)
 
     def log(self, message: str, level: LogLevel = "info") -> None:
         """Add a line to the logs of the run. Do not log secrets, because logs are stored as plain text."""
         time: datetime = utc_now()
-        self._execution.report_log(LogLine(time=time, level=level, message=message.replace("\0", "")[:MAX_LOG_LENGTH]))
+        self._execution.report_log(LogLine(time=time, level=level, message=clean_text(message, MAX_LOG_LENGTH)))
 
     async def start(self, task: Task[P, T], *args: Any, key: str | None = None, **kwargs: Any) -> ChildRun[T]:  # noqa: ANN401
         """Start a child run and continue without waiting.
@@ -141,9 +141,6 @@ class RunContext(Generic[ResourcesT]):
         try:
             return await operation
         except LeaseLostError:
-            reason = "lost"
+            raise self._execution.stop("lost") from None
         except RunCancelledError:
-            reason = "cancelled"
-        self._execution.cancel(reason)
-        await asyncio.Event().wait()  # Execution.cancel ends this wait with CancelledError.
-        raise AssertionError
+            raise self._execution.stop("cancelled") from None

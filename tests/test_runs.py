@@ -325,3 +325,22 @@ async def test_start_without_configuration() -> None:
 
     with pytest.raises(ConfigurationError):
         await tasks.start(nothing)
+
+
+async def test_savepoint_does_not_announce_a_run(tasks: TaskApp[Any], storage: Storage, clock: Clock) -> None:
+    assert isinstance(storage, SQLiteStorage | PostgreSQLStorage)
+    async with running(tasks, storage, clock) as harness:
+        announced: list[str] = []
+
+        async def ready(queue: str, run_id: str) -> None:
+            announced.append(run_id)
+
+        harness.server.delivery.ready = ready
+        async with AsyncSession(storage.engine) as session, session.begin():
+            async with session.begin_nested():
+                run = await tasks.start(tasks.tasks["double"], 1, session=session)
+            await asyncio.sleep(0.05)
+            assert announced == []
+        await asyncio.sleep(0.05)
+
+    assert announced == [run.id]

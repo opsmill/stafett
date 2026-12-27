@@ -1,6 +1,7 @@
 """TaskApp: what a developer uses to declare, configure, start and observe tasks."""
 
 import asyncio
+import logging
 from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager, asynccontextmanager, nullcontext
 from datetime import datetime, timedelta
@@ -42,8 +43,15 @@ from .auth import WorkerTokens
 from .delivery import DatabaseDelivery
 from .plugins import Delivery, Storage, WorkerAuth
 
+logger = logging.getLogger(__name__)
+
 P = ParamSpec("P")
 T = TypeVar("T")
+
+
+def _log_worker_error(task: asyncio.Task[None]) -> None:
+    if not task.cancelled() and (error := task.exception()) is not None:
+        logger.critical("The worker of this process stopped, so its queues have no worker", exc_info=error)
 
 
 class TaskApp(Generic[ResourcesT]):
@@ -240,6 +248,12 @@ class TaskApp(Generic[ResourcesT]):
         ) as http:
             worker = Worker(self, http, queues=queues, slots=slots, name="in-process", resources=resources)
             task = asyncio.create_task(worker.run(grace_seconds))
+            ready = asyncio.create_task(worker.ready.wait())
+            await asyncio.wait([task, ready], return_when=asyncio.FIRST_COMPLETED)
+            ready.cancel()
+            if task.done():
+                await task  # Raise the error of the lifespan, so that the application does not start without a worker.
+            task.add_done_callback(_log_worker_error)
             try:
                 yield worker
             finally:

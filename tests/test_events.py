@@ -4,6 +4,7 @@ import pytest
 from pydantic import BaseModel, ConfigDict
 
 from stafett import (
+    ConfigurationError,
     InvalidInputError,
     InvalidStateError,
     NotFoundError,
@@ -231,3 +232,48 @@ async def test_star_does_not_match_library_events(tasks: TaskApp[Any], storage: 
 def test_incorrect_patterns_are_refused(pattern: tuple[str, dict[str, Any]]) -> None:
     with pytest.raises(TaskDefinitionError):
         on_event(*pattern)
+
+
+async def test_incorrect_concurrency_key_does_not_block_other_triggers(
+    tasks: TaskApp[Any], storage: Storage, clock: Clock
+) -> None:
+    @tasks.task(concurrency_key="device")
+    async def write(ctx: RunContext, device: str) -> None: ...
+
+    for name, task in (("a", write), ("b", tasks.tasks["remediate"])):
+        tasks.trigger(on_event("x"), start=task, inputs={"device": from_event("payload.device")}, name=name)
+    async with running(tasks, storage, clock) as harness:
+        event = await tasks.publish("x", payload={"device": "d" * 800})
+        await harness.server.maintain()
+
+        assert [match.outcome for match in (await tasks.get_event(event.id)).matches] == ["invalid", "started"]
+
+
+async def test_context_model_applies_to_events_of_tasks(storage: Storage, clock: Clock) -> None:
+    app: TaskApp[Any] = TaskApp()
+
+    @app.task()
+    async def work(ctx: RunContext) -> None:
+        await ctx.publish("good", context={"branch": "main"})
+        await ctx.publish("bad", context={"unknown": 1})
+
+    async with running(app, storage, clock, context_model=FleetContext), app.in_process_worker():
+        run = await app.wait((await app.start(work, context={"user": "ann"})).id, 10)
+        events = await app.list_events(resource=None)
+
+    assert run.error is not None
+    assert run.error.type == "InvalidInputError"
+    assert [event.context for event in events if event.name in ("good", "bad")] == [{"user": "ann", "branch": "main"}]
+
+
+async def test_code_trigger_does_not_replace_a_runtime_trigger(
+    tasks: TaskApp[Any], storage: Storage, clock: Clock
+) -> None:
+    echo = tasks.tasks["echo"]
+    async with running(tasks, storage, clock):
+        await tasks.create_trigger("mine", on_event("a"), start=echo)
+    tasks.trigger(on_event("b"), start=echo, name="mine")
+
+    with pytest.raises(ConfigurationError, match="mine"):
+        async with running(tasks, storage, clock):
+            pass
