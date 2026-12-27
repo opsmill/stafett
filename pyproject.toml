@@ -1,0 +1,137 @@
+[project]
+name = "stafett"
+version = "0.1.0"
+description = "Python library that adds async tasks, events and schedules to any application, without a separate orchestration service."
+authors = [{ name = "OpsMill", email = "info@opsmill.com" }]
+readme = "README.md"
+requires-python = ">=3.11"
+keywords = ["async", "events", "schedules", "tasks"]
+classifiers = [
+    "Development Status :: 1 - Planning",
+    "Framework :: AsyncIO",
+    "Intended Audience :: Developers",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Typing :: Typed",
+]
+dependencies = []
+
+[project.urls]
+Repository = "https://github.com/opsmill/stafett"
+
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[dependency-groups]
+dev = [
+    "invoke",
+    "pytest",
+    "pytest-asyncio",
+    "pytest-cov",
+    "ruff",
+    "rumdl",
+    "towncrier",
+    "ty",
+    "yamllint",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/stafett"]
+
+[tool.hatch.build.targets.sdist]
+include = ["/src", "/tests", "/CHANGELOG.md"]
+
+[tool.ruff]
+line-length = 120
+exclude = [".venv/", ".dev/"]
+
+[tool.ruff.format]
+quote-style = "double"
+indent-style = "space"
+
+[tool.ruff.lint]
+select = [
+    "ANN",   # missing type annotations
+    "ASYNC", # blocking calls and other mistakes in async code
+    "B",     # likely bugs
+    "E",
+    "F",
+    "I",     # import order
+    "PT",    # pytest style
+    "RUF",
+    "SIM",
+    "UP",    # outdated syntax
+    "W",
+]
+
+[tool.ty.terminal]
+error-on-warning = true
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]
+addopts = ["--strict-markers", "--strict-config"]
+filterwarnings = ["error"]
+
+[tool.coverage.run]
+branch = true
+source = ["stafett"]
+
+[tool.rumdl]
+disable = [
+    "MD013", # line length
+    "MD033", # inline HTML
+    "MD041", # first line is a heading
+]
+
+[tool.towncrier]
+package = "stafett"
+package_dir = "src"
+directory = "changelog"
+filename = "CHANGELOG.md"
+start_string = "<!-- towncrier release notes start -->\n"
+underlines = ["", "", ""]
+title_format = "## [Stafett - v{version}](https://github.com/opsmill/stafett/tree/v{version}) - {project_date}"
+issue_format = "[#{issue}](https://github.com/opsmill/stafett/issues/{issue})"
+orphan_prefix = "+"
+template = "changelog/towncrier.md.template"
+
+[[tool.towncrier.type]]
+directory = "security"
+name = "Security"
+showcontent = true
+
+[[tool.towncrier.type]]
+directory = "removed"
+name = "Removed"
+showcontent = true
+
+[[tool.towncrier.type]]
+directory = "deprecated"
+name = "Deprecated"
+showcontent = true
+
+[[tool.towncrier.type]]
+directory = "added"
+name = "Added"
+showcontent = true
+
+[[tool.towncrier.type]]
+directory = "changed"
+name = "Changed"
+showcontent = true
+
+[[tool.towncrier.type]]
+directory = "fixed"
+name = "Fixed"
+showcontent = true
+
+[[tool.towncrier.type]]
+directory = "housekeeping"
+name = "Housekeeping"
+showcontent = true

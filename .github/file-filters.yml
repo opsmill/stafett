@@ -1,0 +1,34 @@
+---
+documentation: &documentation
+  - "docs/**/*"
+
+documentation_all:
+  - *documentation
+
+python: &python
+  - "**/*.py"
+  - "pyproject.toml"
+  - "uv.lock"
+  - ".python-version"
+  - ".github/workflows/ci.yml"
+
+python_all:
+  - *python
+
+yaml: &yaml
+  - "**/*.yml"
+  - "**/*.yaml"
+
+yaml_all:
+  - *yaml
+
+markdown: &markdown
+  - "**/*.md"
+  - "**/*.mdx"
+  - "pyproject.toml"
+  - ".vale.ini"
+  - ".vale/**/*"
+  - ".github/workflows/ci.yml"
+
+markdown_all:
+  - *markdown

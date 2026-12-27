@@ -1,0 +1,9 @@
+---
+extends: existence
+message: "Did you really mean '%s'?"
+level: warning
+ignorecase: true
+tokens:
+  - "teh"
+  - "nto"
+  - "hte"

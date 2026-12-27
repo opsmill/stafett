@@ -1,0 +1,13 @@
+---
+extends: substitution
+message: "Use '%s' instead of '%s'."
+level: warning
+ignorecase: false
+# All-caps OPSMILL is reserved as a technical identifier across the codebase:
+# - speaker-affiliation label in presales-analyzing-transcripts /
+#   presales-extracting-insights (paralleling CUSTOMER, PROSPECT, UNKNOWN)
+# Mixed-case Opsmill -> OpsMill still catches real brand miscases.
+swap:
+  Opsmill: OpsMill
+  Infra[Hh]ub: Infrahub
+  INFRAHUB: Infrahub
