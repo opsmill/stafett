@@ -1,10 +1,16 @@
+import asyncio
+import json
 from collections.abc import AsyncGenerator
 from typing import Any
 
 import httpx
 import pytest
+from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
+from starlette.requests import Request
+from starlette.responses import Response
+from starlette.types import ASGIApp, Message
 
-from stafett import NotFoundError, RunContext, RunState, TaskApp
+from stafett import InvalidInputError, NotFoundError, RunContext, RunState, TaskApp
 from stafett.auth import WorkerTokens
 from stafett.plugins import Storage
 from stafett.testing import Clock
@@ -89,6 +95,17 @@ async def test_wrong_credentials_are_refused(harness: Harness, tasks: TaskApp[An
     assert (await Client(tasks, other).claim("default"))[0] == 403
     with pytest.raises(NotFoundError):
         await tasks.revoke_worker_token("agent")
+
+
+async def test_revoked_token_can_be_replaced(harness: Harness, tasks: TaskApp[Any]) -> None:
+    old = await tasks.create_worker_token("agent", queues=["agent"])
+    with pytest.raises(InvalidInputError):
+        await tasks.create_worker_token("agent", queues=["agent"])
+    await tasks.revoke_worker_token("agent")
+    new = await tasks.create_worker_token("agent", queues=["agent"])
+
+    assert (await Client(tasks, old).claim())[0] == 401
+    assert (await Client(tasks, new).claim())[0] == 204
 
 
 async def test_token_is_not_stored(harness: Harness, tasks: TaskApp[Any], storage: Storage) -> None:
@@ -194,3 +211,48 @@ async def test_report_tells_the_worker_to_cancel(harness: Harness, tasks: TaskAp
     ] == "cancelled"
     await client.post(f"{path}/complete", attempt=1, outcome="cancelled")
     assert (await tasks.get_run(run.id)).state is RunState.CANCELLED
+
+
+async def _claim_until_disconnected(app: ASGIApp, token: str) -> None:
+    """Send a claim that waits for 20 seconds, and close the connection after a short time."""
+    body = {"worker_id": "w1", "name": "w", "queues": ["agent"], "tasks": ["collect"], "slots": 1, "wait": 20}
+    messages: list[Message] = [{"type": "http.request", "body": json.dumps(body).encode(), "more_body": False}]
+
+    async def receive() -> Message:
+        if messages:
+            return messages.pop()
+        await asyncio.sleep(0.1)
+        return {"type": "http.disconnect"}
+
+    async def send(message: Message) -> None: ...
+
+    headers = [(b"authorization", f"Bearer {token}".encode()), (b"stafett-protocol", b"1")]
+    scope = {"type": "http", "method": "POST", "path": "/worker/v1/claim", "query_string": b"", "headers": headers}
+    await app(scope, receive, send)
+
+
+@pytest.mark.parametrize("middleware", [False, True])
+async def test_request_of_a_disconnected_worker_ends(harness: Harness, tasks: TaskApp[Any], middleware: bool) -> None:
+    async def pass_on(request: Request, call_next: RequestResponseEndpoint) -> Response:
+        return await call_next(request)
+
+    token = await tasks.create_worker_token("agent", queues=["agent"])
+    app = BaseHTTPMiddleware(tasks.asgi(), dispatch=pass_on) if middleware else tasks.asgi()
+
+    async with asyncio.timeout(5):
+        await _claim_until_disconnected(app, token)
+
+    run = await tasks.start(tasks.tasks["collect"])
+    await asyncio.sleep(0.1)
+    assert (await tasks.get_run(run.id)).state is RunState.PENDING
+
+
+async def test_stop_ends_the_request_of_a_remote_worker(harness: Harness, tasks: TaskApp[Any]) -> None:
+    client = Client(tasks, await tasks.create_worker_token("agent", queues=["agent"]))
+    waiting = asyncio.create_task(client.claim(wait=20))
+    async with asyncio.timeout(5):
+        while not await tasks.list_workers():  # noqa: ASYNC110 - the claim registers the worker
+            await asyncio.sleep(0.01)
+        await client.post("/stop", worker_id="w1")
+
+        assert await waiting == (204, None)

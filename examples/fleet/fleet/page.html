@@ -1,0 +1,198 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Fleet</title>
+<style>
+  :root { color-scheme: light dark; --bg: light-dark(#f4f6f7, #12171a); --card: light-dark(#fff, #1b2226);
+    --line: light-dark(#d9e0e3, #313b41); --text: light-dark(#1a2529, #e4eaec); --soft: light-dark(#5b6b72, #9aaab1);
+    --accent: light-dark(#0b6e78, #4fc0cb); --good: light-dark(#22753a, #6fce8a); --bad: light-dark(#b3352b, #f28b80);
+    --wait: light-dark(#8a5a00, #e5b454); }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 14px/1.5 system-ui, sans-serif; background: var(--bg); color: var(--text); }
+  header { display: flex; align-items: center; gap: 16px; padding: 12px 24px; border-bottom: 1px solid var(--line); background: var(--card); }
+  header h1 { font-size: 17px; margin: 0; flex: 1; }
+  main { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 20px; padding: 20px 24px; max-width: 1400px; margin: auto; }
+  main > div { display: grid; gap: 20px; align-content: start; }
+  section { background: var(--card); border: 1px solid var(--line); border-radius: 6px; padding: 14px 16px; }
+  section > div:first-child { display: flex; align-items: center; justify-content: space-between; min-height: 32px; margin-bottom: 6px; }
+  h2 { font-size: 14px; margin: 0; }
+  table { width: 100%; border-collapse: collapse; }
+  th { text-align: left; font-weight: 500; color: var(--soft); font-size: 12px; }
+  th, td { padding: 6px 8px 6px 0; border-top: 1px solid var(--line); vertical-align: middle; }
+  thead th { border-top: 0; }
+  td.actions { text-align: right; white-space: nowrap; padding-right: 0; }
+  button, select { font: inherit; padding: 3px 10px; border: 1px solid var(--line); border-radius: 4px; background: var(--card); color: var(--text); cursor: pointer; }
+  button:hover { border-color: var(--accent); }
+  button:focus-visible, select:focus-visible, tr:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: light-dark(#fff, #0d1416); }
+  tr.run { cursor: pointer; } tr.run:hover td, tr.run.selected td { background: color-mix(in srgb, var(--accent) 9%, transparent); }
+  .state { font-weight: 600; } .succeeded { color: var(--good); } .failed { color: var(--bad); }
+  .blocked, .pending, .requested { color: var(--wait); } .running { color: var(--accent); } .cancelled { color: var(--soft); }
+  .soft { color: var(--soft); } .mono, pre { font-family: ui-monospace, monospace; font-size: 12px; }
+  progress { width: 100%; height: 8px; accent-color: var(--accent); }
+  pre { margin: 4px 0 0; padding: 10px; background: var(--bg); border-radius: 4px; max-height: 220px; overflow: auto; white-space: pre-wrap; }
+  ul.tree { list-style: none; margin: 4px 0 12px; padding: 0; } ul.tree ul { list-style: none; padding-left: 20px; border-left: 1px solid var(--line); margin-left: 5px; }
+  ul.tree li > div { display: flex; gap: 10px; padding: 3px 0; } ul.tree li > div > span:first-child { flex: 1; }
+  #message { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); padding: 8px 16px; border-radius: 4px; background: var(--bad); color: light-dark(#fff, #12171a); }
+  @media (max-width: 900px) { main { grid-template-columns: minmax(0, 1fr); } }
+</style>
+</head>
+<body>
+<header>
+  <h1>Fleet</h1>
+  <span id="role" class="soft"></span>
+  <label>Signed in as <select id="user"></select></label>
+</header>
+<main>
+  <div>
+    <section><div><h2>Deployments</h2></div>
+      <table><thead><tr><th>Name</th><th>Last backup</th><th></th></tr></thead><tbody id="deployments"></tbody></table></section>
+    <section><div><h2>Devices</h2><button id="drift">Check for drift now</button></div>
+      <table><thead><tr><th>Name</th><th>Site</th><th>Version</th><th></th></tr></thead><tbody id="devices"></tbody></table></section>
+    <section id="operation" hidden><div><h2>Workers and schedules</h2></div>
+      <table><thead><tr><th>Name</th><th>Serves</th><th>State</th><th></th></tr></thead><tbody id="workers"></tbody><tbody id="schedules"></tbody></table></section>
+  </div>
+  <div>
+    <section><div><h2>Runs</h2></div>
+      <table><thead><tr><th>Task</th><th>About</th><th>User</th><th>State</th></tr></thead><tbody id="runs"></tbody></table></section>
+    <section id="details" hidden></section>
+  </div>
+</main>
+<div id="message" role="alert" hidden></div>
+<script>
+const api = "/tasks/api/v1";
+const $ = (id) => document.getElementById(id);
+let me = null, selected = null, stream = null, logs = [];
+
+// All text is added through this function, so a value from the server is never read as HTML.
+function el(tag, properties = {}, ...children) {
+  const node = Object.assign(document.createElement(tag), properties);
+  node.append(...children.filter((child) => child !== null && child !== undefined));
+  return node;
+}
+
+async function call(method, path, body) {
+  const response = await fetch(path, { method, headers: { "Content-Type": "application/json" }, body: body && JSON.stringify(body) });
+  const data = response.status === 204 ? null : await response.json().catch(() => null);
+  if (!response.ok) throw new Error(data?.detail ?? data?.error?.message ?? `The server answered ${response.status}`);
+  return data;
+}
+
+function show(error) {
+  $("message").textContent = error.message;
+  $("message").hidden = false;
+  setTimeout(() => ($("message").hidden = true), 5000);
+}
+
+function button(label, action, properties = {}) {
+  return el("button", { textContent: label, ...properties, onclick: async (event) => {
+    event.stopPropagation();
+    try { await action(); await refresh(); } catch (error) { show(error); }
+  } });
+}
+
+const state = (value) => el("span", { className: `state ${value}`, textContent: { blocked: "waits for an operator" }[value] ?? value });
+const inOneMinute = () => new Date(Date.now() + 60000).toISOString();
+const startRun = async (path, body) => select((await call("POST", path, body)).run);
+
+async function refresh() {
+  if (!me) return;
+  const [deployments, devices, runs] = await Promise.all([
+    call("GET", "/deployments"), call("GET", "/devices"), call("GET", `${api}/runs?top_level=true&limit=10`)]);
+  $("deployments").replaceChildren(...deployments.map((item) => el("tr", {},
+    el("td", { textContent: item.name }),
+    el("td", {}, item.backup ? state(item.backup.status) : el("span", { className: "soft", textContent: "none" }),
+      item.backup?.size_mb ? ` ${item.backup.size_mb} MB` : ""),
+    el("td", { className: "actions" }, item.can_change ? button("Back up", () => startRun(`/deployments/${item.name}/backups`)) : null))));
+  $("devices").replaceChildren(...devices.map((item) => el("tr", {},
+    el("td", { textContent: item.name }), el("td", { textContent: item.site }), el("td", { textContent: item.version }),
+    el("td", { className: "actions" }, ...(item.can_change ? [
+      button("Change by hand", () => call("POST", `/devices/${item.name}/drift`), { title: "Change the running configuration outside the application, to simulate drift" }), " ",
+      button("Upgrade", () => startRun(`/devices/${item.name}/upgrades`, { version: "4.32" })), " ",
+      button("Upgrade in 1 min", () => startRun(`/devices/${item.name}/upgrades`, { version: "4.33", at: inOneMinute() }))] : [])))));
+  $("runs").replaceChildren(...runs.map((run) => el("tr", { className: `run ${run.id === selected ? "selected" : ""}`, tabIndex: 0,
+    onclick: () => select(run.id), onkeydown: (event) => event.key === "Enter" && select(run.id) },
+    el("td", { className: "mono", textContent: run.task }), el("td", { textContent: run.resource ?? "" }),
+    el("td", { textContent: run.context.user ?? "" }), el("td", {}, state(run.state)))));
+  $("operation").hidden = me.role !== "admin";
+  if (me.role === "admin") {
+    const [workers, schedules] = await Promise.all([call("GET", `${api}/workers`), call("GET", `${api}/schedules`)]);
+    $("workers").replaceChildren(...workers.filter((worker) => worker.connected).map((worker) => el("tr", {},
+      el("td", { textContent: worker.name }), el("td", { textContent: worker.queues.join(", ") }),
+      el("td", { className: "state succeeded", textContent: "connected" }), el("td"))));
+    $("schedules").replaceChildren(...schedules.map((schedule) => el("tr", {},
+      el("td", { className: "mono", textContent: schedule.task }), el("td", { className: "mono", textContent: schedule.cron }),
+      el("td", { textContent: schedule.enabled ? `next at ${new Date(schedule.next_at).toLocaleTimeString()}` : "paused" }),
+      el("td", { className: "actions" }, button(schedule.enabled ? "Pause" : "Resume",
+        () => call("PATCH", `${api}/schedules/${schedule.id}`, { enabled: !schedule.enabled }))))));
+  }
+}
+
+function select(id) {
+  selected = id;
+  logs = [];
+  stream?.close();
+  stream = new EventSource(`${api}/runs/${id}/follow`);
+  stream.addEventListener("update", async (event) => {
+    const update = JSON.parse(event.data);
+    logs.push(...update.logs.filter((line) => !logs.some((known) => known.id === line.id)));
+    const tree = await call("GET", `${api}/runs/${id}/tree`).catch(() => null);
+    if (tree && id === selected) showDetails(tree);
+  });
+  stream.addEventListener("end", () => { stream.close(); refresh(); });
+  refresh().catch(show);
+}
+
+function treeOf(node) {
+  const children = node.children.length ? el("ul", {}, ...node.children.map(treeOf)) : null;
+  const note = node.run.state === "running" && node.run.progress.message ? node.run.progress.message : "";
+  return el("li", {}, el("div", {}, el("span", { className: "mono", textContent: node.run.task }),
+    el("span", { className: "soft", textContent: note }), state(node.run.state)), children);
+}
+
+const blockedIn = (node) => (node.run.state === "blocked" ? [node.run] : []).concat(node.children.flatMap(blockedIn));
+
+function showDetails(tree) {
+  const run = tree.run;
+  const progress = run.progress;
+  const actions = el("div", {});
+  if (!run.finished_at && me.role !== "viewer") actions.append(button("Cancel", () => call("POST", `${api}/runs/${run.id}/cancel`)));
+  const questions = me.role === "viewer" ? [] : blockedIn(tree).map((blocked) => el("p", {},
+    `The worker stopped during ${blocked.task}. What is the result? `,
+    button("Run it again", () => call("POST", `${api}/runs/${blocked.id}/resolve`, { outcome: "retry" })), " ",
+    button("It failed", () => call("POST", `${api}/runs/${blocked.id}/resolve`, { outcome: "failed" }))));
+  $("details").hidden = false;
+  $("details").replaceChildren(
+    el("div", {}, el("h2", {}, el("span", { className: "mono", textContent: run.task }), run.resource ? ` ${run.resource}` : ""), actions),
+    el("p", {}, state(run.state), " ", el("span", { className: "soft",
+      textContent: `attempt ${run.attempt}${run.state === "pending" ? `, starts after ${new Date(run.available_at).toLocaleTimeString()}` : ""}` })),
+    el("progress", { max: 100, value: progress.percent ?? 0, ariaLabel: "Progress" }),
+    el("p", { textContent: progress.message ?? "" }), ...questions,
+    run.error ? el("pre", { textContent: `${run.error.type}: ${run.error.message}` }) : "",
+    el("ul", { className: "tree" }, ...tree.children.map(treeOf)),
+    logs.length ? el("pre", { textContent: logs.map((line) => `${new Date(line.time).toLocaleTimeString()}  ${line.message}`).join("\n") }) : "");
+}
+
+async function signIn(name) {
+  me = await call("POST", "/sign-in", { name });
+  stream?.close(); selected = null; $("details").hidden = true;
+  $("role").textContent = `${me.role}, team ${me.team}`;
+  $("drift").hidden = me.role === "viewer";
+  await refresh();
+}
+
+$("user").onchange = () => signIn($("user").value).catch(show);
+$("drift").onclick = () => startRun("/drift-detection", {}).catch(show);
+(async () => {
+  const names = await call("GET", "/users");
+  $("user").replaceChildren(...names.map((name) => el("option", { textContent: name })));
+  const current = await call("GET", "/me").catch(() => null);
+  $("user").value = current?.name ?? names[0];
+  await signIn($("user").value);
+  setInterval(() => refresh().catch(() => {}), 2000);
+})().catch(show);
+</script>
+</body>
+</html>

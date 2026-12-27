@@ -4,6 +4,7 @@ import asyncio
 import inspect
 import logging
 from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping
+from contextlib import asynccontextmanager
 from datetime import datetime
 from typing import Annotated, Any, TypeVar
 
@@ -184,13 +185,34 @@ class Api:
 # Worker API
 
 
+@asynccontextmanager
+async def _disconnection(request: Request) -> AsyncGenerator[Callable[[], bool]]:
+    """Yield a function that returns whether the client closed the connection. The body must be read before.
+
+    `Request.is_disconnected` never returns True when the application uses an HTTP middleware of Starlette.
+    """
+
+    async def wait() -> None:
+        while (await request.receive())["type"] != "http.disconnect":
+            pass
+
+    task = asyncio.create_task(wait())
+    try:
+        yield task.done
+    finally:
+        task.cancel()
+        await asyncio.wait([task])
+
+
 async def _claim(server: Server, request: Request, identity: WorkerIdentity) -> Response:
     body = await _body(server, request, ClaimRequest)
 
-    async def may_continue() -> bool:
-        return not await request.is_disconnected() and await server.authenticate_worker(request.headers) is not None
+    async with _disconnection(request) as disconnected:
 
-    assignment = await server.claim(identity, body, may_continue)
+        async def may_continue() -> bool:
+            return not disconnected() and await server.authenticate_worker(request.headers) is not None
+
+        assignment = await server.claim(identity, body, may_continue)
     return Response(status_code=204) if assignment is None else _model(assignment)
 
 
@@ -236,7 +258,9 @@ async def _start_child(server: Server, request: Request, identity: WorkerIdentit
 async def _wait_for_child(server: Server, request: Request, identity: WorkerIdentity) -> Response:
     body = await _body(server, request, ChildWaitRequest)
     run_id, child_id = request.path_params["run_id"], request.path_params["child_id"]
-    return _model(await server.wait_for_child(identity, run_id, body.attempt, child_id, body.wait))
+    async with _disconnection(request) as disconnected:
+        child = await server.wait_for_child(identity, run_id, body.attempt, child_id, body.wait, disconnected)
+    return _model(child)
 
 
 async def _publish_event(server: Server, request: Request, identity: WorkerIdentity) -> Response:

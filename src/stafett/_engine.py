@@ -347,6 +347,13 @@ class Engine:
                 .values(stopped_at=tx.now)
             )
 
+    async def is_worker_stopped(self, worker_id: str) -> bool:
+        """Return whether a worker announced its stop, possibly to another server process."""
+        workers = self.t.workers
+        async with self.storage.read() as connection:
+            statement = select(workers.c.stopped_at).where(workers.c.id == worker_id)
+            return (await connection.execute(statement)).scalar_one_or_none() is not None
+
     def _claimable(self, queues: Sequence[str], tasks: Sequence[str], now: datetime) -> list[ColumnElement[bool]]:
         runs = self.t.runs
         active = runs.alias("active")

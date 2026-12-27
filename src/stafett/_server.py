@@ -182,7 +182,7 @@ class Server:
                 return assignment
             await self.delivery.wait(request.queues, min(remaining, self.settings.poll_interval_seconds))
             # During the wait, the worker can disconnect or lose its permission.
-            if not await may_continue():
+            if not await may_continue() or await self.engine.is_worker_stopped(request.worker_id):
                 return None
         return None
 
@@ -193,16 +193,22 @@ class Server:
             self._stopped_workers.add(worker_id)
 
     async def wait_for_child(
-        self, identity: WorkerIdentity, run_id: str, attempt: int, child_id: str, seconds: float
+        self,
+        identity: WorkerIdentity,
+        run_id: str,
+        attempt: int,
+        child_id: str,
+        seconds: float,
+        disconnected: Callable[[], bool],
     ) -> Run:
-        """Return a child when it finishes or when the time is over."""
+        """Return a child when it finishes, when the time is over or when the worker is gone."""
         loop = asyncio.get_running_loop()
         deadline = loop.time() + seconds
         with self.engine.signals.listen(run_signal(run_id)) as listener:
             while True:
                 child = await self.engine.get_child(identity, run_id, attempt, child_id)
                 remaining = deadline - loop.time()
-                if child.state.finished or remaining <= 0 or not self.is_running:
+                if child.state.finished or remaining <= 0 or disconnected() or not self.is_running:
                     return child
                 await listener.wait(min(remaining, self.settings.poll_interval_seconds))
 

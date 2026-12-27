@@ -104,6 +104,9 @@ select = [
     "W",
 ]
 
+[tool.ty.environment]
+extra-paths = ["examples/fleet"]
+
 [tool.ty.src]
 exclude = [".specify/"]
 
@@ -113,7 +116,8 @@ error-on-warning = true
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
-testpaths = ["tests"]
+testpaths = ["tests", "examples/fleet/tests"]
+pythonpath = ["examples/fleet"]
 addopts = ["--strict-markers", "--strict-config"]
 filterwarnings = ["error"]
 

@@ -72,8 +72,11 @@ class WorkerTokens(WorkerAuth):
             "events": sorted(set(events)),
             "created_at": clock(),
         }
+        table = storage.tables.worker_tokens
         async with storage.begin() as connection:
-            if not await storage.insert_or_ignore(connection, storage.tables.worker_tokens, values):
+            # The name of a revoked token can be used again, so an operator can replace a token.
+            await connection.execute(table.delete().where(table.c.name == name, table.c.revoked_at.is_not(None)))
+            if not await storage.insert_or_ignore(connection, table, values):
                 raise InvalidInputError(f"A worker token named {name!r} already exists")
         return token
 
