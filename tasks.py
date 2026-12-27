@@ -54,8 +54,8 @@ def lint_all(ctx: Context) -> None:
 
 @task
 def test(ctx: Context) -> None:
-    """Run the tests and report coverage."""
-    _run(ctx, "pytest --cov --cov-report=term-missing")
+    """Run the tests in parallel and report coverage."""
+    _run(ctx, "pytest -n auto --cov --cov-report=term-missing")
 
 
 @task

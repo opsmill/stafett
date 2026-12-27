@@ -12,9 +12,9 @@ uv tool install specify-cli==1.5.1
 
 Run `uv sync` too. The Spec Kit scripts use the Python environment of the repository to read YAML files.
 
-## Write the constitution first
+## Change the constitution
 
-`.specify/memory/constitution.md` holds the principles that Spec Kit checks each plan against. It is still the empty template. Run `/speckit-constitution` in Claude Code to write it.
+`.specify/memory/constitution.md` holds the principles that Spec Kit checks each plan against. Run `/speckit-constitution` in Claude Code to change them.
 
 ## Prepare and implement a feature
 

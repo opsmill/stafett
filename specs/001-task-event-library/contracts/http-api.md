@@ -44,3 +44,7 @@ Each request calls the `authorize` function of the application. Without this fun
 | `GET /schedules`, `PATCH /schedules/{id}`, `DELETE /schedules/{id}` | `manage` |
 | `GET /triggers`, `PATCH /triggers/{name}` | `manage` |
 | `GET /workers`, `GET /queues` | `manage` |
+
+- A page of `GET /runs` contains only the runs that the user may view, so it can be short although more runs exist. The header `Stafett-Next` then contains the value of `before` for the next request. One request reads at most about 1,000 runs.
+- `GET /runs/{id}/follow` ends after 60 seconds. A browser reconnects with the header `Last-Event-ID` and does not receive the same logs again. The message `end` says that the run is finished.
+- The database is not available: status 503. The data cannot be saved: status 422.

@@ -6,7 +6,7 @@ Instructions for AI coding agents that work in this repository. `CLAUDE.md` impo
 
 Stafett is a Python library that adds async tasks, events and schedules to any application, without a separate orchestration service.
 
-Stafett is a prototype. The package contains no features yet. The public API is not designed. Do not assume that a class or a function exists: read `src/stafett/` first.
+Stafett is a prototype, and its public API can still change. Read `dev/knowledge/architecture.md` before you change `src/stafett/`: it explains which module does what and which rules every change must keep.
 
 ## Commands
 
@@ -25,11 +25,13 @@ Run `uv run invoke check` before you report a change as complete. If it fails, f
 
 - `src/stafett/`: the library. Users install only this directory.
 - `tests/`: the pytest tests. The directories match those of `src/stafett/`.
+- `examples/fleet/`: an application that uses Stafett, with its own tests. It shows the integration and is not part of the package.
 - `changelog/`: one file for each change that users notice.
 - `dev/`: the reference for contributors. Read the file that matches your task:
   - `dev/guides/getting-started.md`: set up the repository and submit a change.
   - `dev/guides/spec-kit.md`: prepare and implement a feature with Spec Kit.
   - `dev/guidelines/python.md`: conventions for Python code and tests.
+  - `dev/knowledge/architecture.md`: the parts of Stafett, the life of a run and the known limits.
   - `dev/knowledge/CONTEXT.md`: what Stafett is and what is not decided yet.
   - `dev/adr/`: the design decisions and their reasons.
 - `.agents/`: the skills, commands and rules that all agents share. The `skills`, `commands` and `rules` entries in `.claude/` are symbolic links to it, so edit the files in `.agents/`.
