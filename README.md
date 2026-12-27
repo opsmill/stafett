@@ -2,7 +2,7 @@
 
 Stafett is a Python library that adds async tasks, events and schedules to any application, without a separate orchestration service.
 
-Stafett is at the planning stage. The package installs, but it has no features yet.
+Stafett is a prototype. The package installs, but it has no features yet.
 
 ## Requirements
 

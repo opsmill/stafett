@@ -6,7 +6,7 @@ Instructions for AI coding agents that work in this repository. `CLAUDE.md` impo
 
 Stafett is a Python library that adds async tasks, events and schedules to any application, without a separate orchestration service.
 
-The package contains no features yet. The public API is not designed. Do not assume that a class or a function exists: read `src/stafett/` first.
+Stafett is a prototype. The package contains no features yet. The public API is not designed. Do not assume that a class or a function exists: read `src/stafett/` first.
 
 ## Commands
 
