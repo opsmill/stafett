@@ -69,6 +69,10 @@ secrets.yaml
 .ruff_cache/
 .rumdl_cache/
 
+# Spec Kit run state and catalog caches
+.specify/workflows/runs/
+.specify/**/.cache/
+
 # Claude Code personal settings
 .claude/settings.local.json
 CLAUDE.local.md

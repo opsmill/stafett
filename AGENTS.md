@@ -28,10 +28,21 @@ Run `uv run invoke check` before you report a change as complete. If it fails, f
 - `changelog/`: one file for each change that users notice.
 - `dev/`: the reference for contributors. Read the file that matches your task:
   - `dev/guides/getting-started.md`: set up the repository and submit a change.
+  - `dev/guides/spec-kit.md`: prepare and implement a feature with Spec Kit.
   - `dev/guidelines/python.md`: conventions for Python code and tests.
   - `dev/knowledge/CONTEXT.md`: what Stafett is and what is not decided yet.
   - `dev/adr/`: the design decisions and their reasons.
 - `.agents/`: the skills, commands and rules that all agents share. The `skills`, `commands` and `rules` entries in `.claude/` are symbolic links to it, so edit the files in `.agents/`.
+
+## Spec-driven development
+
+This repository uses [Spec Kit](https://github.com/github/spec-kit) with the `opsmill-sdd` bundle from [opsmill-speckit](https://github.com/opsmill/opsmill-speckit). `dev/guides/spec-kit.md` explains how to use and update it.
+
+- `/speckit-opsmill-prep` writes the spec, the plan and the tasks of a feature.
+- `/speckit-opsmill-implement` implements the tasks.
+- `/speckit-opsmill-extract` copies the lasting decisions and knowledge from a completed spec into `dev/`.
+
+Spec Kit generates `.specify/` and `.agents/skills/speckit-*/`. Do not edit those files by hand, because an update replaces them. The exception is `.specify/memory/constitution.md`, which holds the principles of the project.
 
 ## Conventions
 

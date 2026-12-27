@@ -3,6 +3,7 @@ extends: default
 
 ignore: |
   /.venv
+  /.specify
 
 rules:
   line-length:

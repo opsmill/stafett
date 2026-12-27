@@ -32,6 +32,7 @@ dev = [
     "pytest",
     "pytest-asyncio",
     "pytest-cov",
+    "pyyaml", # the Spec Kit scripts in .specify/ need it
     "ruff",
     "rumdl",
     "towncrier",
@@ -47,7 +48,7 @@ include = ["/src", "/tests", "/CHANGELOG.md"]
 
 [tool.ruff]
 line-length = 120
-exclude = [".venv/", ".dev/"]
+exclude = [".venv/", ".dev/", ".specify/"]
 
 [tool.ruff.format]
 quote-style = "double"
@@ -68,6 +69,9 @@ select = [
     "W",
 ]
 
+[tool.ty.src]
+exclude = [".specify/"]
+
 [tool.ty.terminal]
 error-on-warning = true
 
@@ -83,6 +87,8 @@ branch = true
 source = ["stafett"]
 
 [tool.rumdl]
+# Spec Kit generates these files.
+exclude = [".specify/", ".agents/skills/speckit-*/", ".claude/"]
 disable = [
     "MD013", # line length
     "MD033", # inline HTML
