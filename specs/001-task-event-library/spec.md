@@ -19,7 +19,7 @@ The requester delegated every decision of this session. The questions follow the
 - Q: Which application is first? → A: Neither Styrmin nor Narnia. The reference implementation is a fictitious application that contains the four use cases of the design document.
 - Q: What does a waiting parent do: stop and run again later, or stay in the memory of its worker? → A: It stays in memory and does not use an execution slot. Its code runs again only after a failure, so a developer does not have to write every parent as code that can run twice.
 - Q: What happens when the server gives a run to a worker, but the answer never arrives? → A: The worker confirms each run before it executes any code. A run without a confirmation returns to the queue, whatever its recovery rule is, because no code was executed.
-- Q: What happens to a failed child when its parent runs again? → A: It executes again. The design document covers only children that succeeded. A parent retry has no effect if it always receives the same recorded error.
+- Q: What happens to a failed child when its parent runs again? → A: It executes again if its own code raised an error. It does not if its worker was lost, if a user cancelled it or if an operator failed it. The design document covers only children that succeeded. A parent retry has no effect if it always receives the same recorded error.
 - Q: May a worker that is limited to some tasks start any other task as a child? → A: No. By default it can start only the tasks that it may execute. An operator can allow more. Otherwise a stolen agent token could start every task.
 - Q: What is the default for a scheduled time that was missed? → A: Skip it, record it and publish an event. A change window that starts eight hours late is more dangerous than one that does not start.
 - Q: Does an interrupted run that waits for an operator keep its concurrency key? → A: Yes. The state of the device is unknown, so another run for the same device must not start.
@@ -192,12 +192,13 @@ The identifiers in brackets are those of the design document.
 - **FR-025** [SCHEDULE-1, SCHEDULE-2]: Users MUST be able to schedule a task once, at an interval, or with a cron expression and a time zone.
 - **FR-026** [SCHEDULE-3]: Users MUST be able to view, change, pause and delete schedules at runtime.
 - **FR-027** [SCHEDULE-4]: Each schedule MUST state what happens to a missed time: skip it or run once.
+- **FR-044**: Users MUST be able to limit how late a scheduled run may start. A run that no worker starts in this time MUST fail.
 - **FR-028** [SCHEDULE-5]: Each scheduled time MUST start at most one run.
 
 #### Workers
 
 - **FR-029** [WORKER-1, WORKER-2]: A worker MUST use only the documented HTTP API, and MUST open every connection.
-- **FR-030** [WORKER-3, WORKER-4, WORKER-5]: The server MUST authenticate every request, limit each identity to queues and tasks, and allow one identity to be revoked.
+- **FR-030** [WORKER-3, WORKER-4, WORKER-5]: The server MUST authenticate every request, limit each identity to queues, tasks and events that it may publish, and allow one identity to be revoked.
 - **FR-031** [WORKER-6]: The worker API MUST have a version. The server MUST refuse an incompatible worker with an explanation.
 - **FR-032** [WORKER-7]: A worker that is asked to stop MUST finish its runs or return them.
 
@@ -253,6 +254,7 @@ The identifiers in brackets are those of the design document.
 - NATS delivery, OpenTelemetry traces and Prometheus metrics (phase 3 of the design document).
 - Triggers that wait for several events, or for an event that does not arrive (TRIGGER-6).
 - Execution in a separate process or a Kubernetes Job.
+- Plugin interfaces for live updates, execution, serialization, large results and telemetry. Phase 1 of the design document asks only for storage, delivery and worker authentication.
 - Storage of large results outside the database.
 - A web UI in the library, workers in other languages, and running untrusted code safely.
 - A change to Styrmin or Narnia.

@@ -17,10 +17,41 @@ classifiers = [
     "Programming Language :: Python :: 3.14",
     "Typing :: Typed",
 ]
-dependencies = []
+dependencies = [
+    "cronsim>=2.6",
+    "httpx>=0.27",
+    "pydantic>=2.7",
+    "sqlalchemy[asyncio]>=2.0.30",
+    "starlette>=0.40",
+]
 
 [project.urls]
 Repository = "https://github.com/opsmill/stafett"
+
+[project.optional-dependencies]
+sqlite = [
+    "aiosqlite>=0.20",
+]
+postgres = [
+    "asyncpg>=0.29",
+]
+redis = [
+    "redis>=5.0",
+]
+
+[project.scripts]
+stafett = "stafett._cli:main"
+
+[project.entry-points."stafett.storage"]
+sqlite = "stafett.storage:SQLiteStorage"
+postgresql = "stafett.storage:PostgreSQLStorage"
+
+[project.entry-points."stafett.delivery"]
+database = "stafett.delivery:DatabaseDelivery"
+redis = "stafett.redis:RedisDelivery"
+
+[project.entry-points."stafett.worker_auth"]
+tokens = "stafett.auth:WorkerTokens"
 
 [build-system]
 requires = ["hatchling>=1.27"]
@@ -28,6 +59,7 @@ build-backend = "hatchling.build"
 
 [dependency-groups]
 dev = [
+    "fastapi>=0.169.0",
     "invoke",
     "pytest",
     "pytest-asyncio",
@@ -35,8 +67,10 @@ dev = [
     "pyyaml", # the Spec Kit scripts in .specify/ need it
     "ruff",
     "rumdl",
+    "stafett[postgres,redis,sqlite]",
     "towncrier",
     "ty",
+    "uvicorn>=0.58.0",
     "yamllint",
 ]
 
@@ -141,3 +175,6 @@ showcontent = true
 directory = "housekeeping"
 name = "Housekeeping"
 showcontent = true
+
+[tool.uv.sources]
+stafett = { workspace = true }
