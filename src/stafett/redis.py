@@ -14,6 +14,8 @@ logger = logging.getLogger(__name__)
 
 _MAX_ANNOUNCEMENTS = 1_000
 _KEEP_SECONDS = 3_600
+# The start of a run waits for Redis at most this long.
+_READY_SECONDS = 2
 
 
 class RedisDelivery(Delivery):
@@ -48,12 +50,12 @@ class RedisDelivery(Delivery):
         if self._client is None:
             return
         try:
-            async with self._client.pipeline(transaction=True) as pipeline:
+            async with asyncio.timeout(_READY_SECONDS), self._client.pipeline(transaction=True) as pipeline:
                 pipeline.rpush(self._key(queue), run_id)
                 pipeline.ltrim(self._key(queue), -_MAX_ANNOUNCEMENTS, -1)
                 pipeline.expire(self._key(queue), _KEEP_SECONDS)
                 await pipeline.execute()
-        except (RedisError, OSError) as exc:
+        except (RedisError, OSError, TimeoutError) as exc:
             logger.warning("Redis did not accept run %s. The database check will find it: %s", run_id, exc)
 
     async def wait(self, queues: Sequence[str], timeout: float) -> None:  # noqa: ASYNC109 - part of the protocol
