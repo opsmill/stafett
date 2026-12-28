@@ -65,7 +65,7 @@ from ._rules import (
     map_inputs,
 )
 from ._signals import Signals
-from ._tasks import Task
+from ._tasks import Queue, Task
 from .plugins import Delivery, Storage, WorkerIdentity
 
 logger = logging.getLogger(__name__)
@@ -98,6 +98,7 @@ class Registry(Protocol):
 
     tasks: dict[str, Task[Any, Any]]
     triggers: dict[str, CodeTrigger]
+    queues: dict[str, Queue]
 
 
 @dataclass(slots=True)
@@ -425,15 +426,28 @@ class Engine:
                 event=Event.model_validate(dict(event)) if event else None,
             )
 
+    def _queue_priority(self, name: str) -> int:
+        queue = self.registry.queues.get(name)
+        return 0 if queue is None else queue.priority
+
+    def _claim_order(self, queues: Sequence[str]) -> list[ColumnElement[Any]]:
+        runs = self.t.runs
+        # Child runs come first, so that work that has started finishes before new work starts.
+        order = [runs.c.priority.desc(), case((runs.c.parent_id.is_(None), 1), else_=0), runs.c.id]
+        priorities = {name: self._queue_priority(name) for name in queues}
+        if len(set(priorities.values())) > 1:
+            # The runs do not contain the priority of their queue, so a new priority also applies to runs that wait.
+            order.insert(0, case(priorities, value=runs.c.queue).desc())
+        return order
+
     async def _select_claim(self, tx: Transaction, queues: Sequence[str], tasks: Sequence[str]) -> RowMapping | None:
         runs = self.t.runs
+        order = self._claim_order(queues)
         busy_keys: list[str] = []
         for _ in range(_MAX_CLAIM_TRIES):
             conditions = self._claimable(queues, tasks, tx.now)
             if busy_keys:
                 conditions.append(or_(runs.c.concurrency_key.is_(None), runs.c.concurrency_key.not_in(busy_keys)))
-            # Child runs come first, so that work that has started finishes before new work starts.
-            order = (runs.c.priority.desc(), case((runs.c.parent_id.is_(None), 1), else_=0), runs.c.id)
             statement = (
                 select(runs).where(*conditions).order_by(*order).limit(1).with_for_update(skip_locked=True, of=runs)
             )
@@ -1428,7 +1442,7 @@ class Engine:
             ]
 
     async def queue_statistics(self) -> list[QueueStatistics]:
-        """Return the number of open runs of each queue."""
+        """Return the priority of each queue and the number of its open runs, the highest priority first."""
         runs = self.t.runs
         now = self.clock()
         waiting = and_(runs.c.state == RunState.PENDING, runs.c.available_at <= now)
@@ -1447,21 +1461,22 @@ class Engine:
             )
             .where(runs.c.state.in_(_OPEN_STATES))
             .group_by(runs.c.queue)
-            .order_by(runs.c.queue)
         )
         async with self.storage.read() as connection:
             rows = (await connection.execute(statement)).mappings().all()
-        return [
-            QueueStatistics(
+        declared = self.registry.queues.values()
+        statistics = {queue.name: QueueStatistics(queue=queue.name, priority=queue.priority) for queue in declared}
+        for row in rows:
+            statistics[row["queue"]] = QueueStatistics(
                 queue=row["queue"],
+                priority=self._queue_priority(row["queue"]),
                 waiting=row["waiting"],
                 scheduled=row["scheduled"],
                 running=row["running"],
                 blocked=row["blocked"],
                 oldest_waiting_seconds=(now - row["oldest"]).total_seconds() if row["oldest"] else None,
             )
-            for row in rows
-        ]
+        return sorted(statistics.values(), key=lambda queue: (-queue.priority, queue.queue))
 
     # Retention
 

@@ -77,6 +77,40 @@ async def check(device: str) -> str:
 
 Without an `authorize` function, the mounted API refuses every user. The [example application](examples/fleet/README.md) shows permissions, a page with live progress, a remote worker and tests.
 
+## Separate and prioritize work with queues
+
+Declare each queue with a priority, and give each task a queue. A task without one uses the queue `default`, which has the priority 0.
+
+```python
+urgent = tasks.queue("urgent", priority=10)
+reports = tasks.queue("reports", priority=-10)
+
+
+@tasks.task(queue=urgent)
+async def restore_device(ctx: RunContext, device: str) -> None: ...
+
+
+@tasks.task(queue=reports)
+async def create_report(ctx: RunContext) -> None: ...
+```
+
+Each worker names the queues from which it receives runs. The worker in the application process serves only `default` unless you name others:
+
+```python
+async with tasks.running(queues=[urgent, "default"]):
+    yield
+```
+
+A remote worker names them on the command line:
+
+```bash
+uv run stafett worker myapp.tasks:tasks --server https://myapp.example.com/tasks --queue urgent --queue reports
+```
+
+A worker of several queues receives the runs of the queue with the highest priority first. The `priority` of a task or of `start` decides the order inside one queue. While `urgent` always has waiting runs, the same worker starts no run of `reports`. Start a separate worker for a queue that must always make progress.
+
+`tasks.queue_statistics()` returns the priority and the waiting runs of each queue, and `tasks.list_workers()` returns the queues of each worker.
+
 ## Decide what happens after an interruption
 
 The code of a run can execute more than once, so each task states what Stafett does when its worker stops:

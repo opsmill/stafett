@@ -37,7 +37,7 @@ from ._models import (
 )
 from ._rules import from_event, on_event
 from ._server import AccessRequest
-from ._tasks import Task
+from ._tasks import Queue, Task
 
 __version__ = version("stafett")
 
@@ -57,6 +57,7 @@ __all__ = [
     "NotFoundError",
     "PermissionDeniedError",
     "Progress",
+    "Queue",
     "QueueStatistics",
     "Run",
     "RunCancelledError",

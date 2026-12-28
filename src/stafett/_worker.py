@@ -41,7 +41,7 @@ from ._protocol import (
     LogLine,
     ReportResponse,
 )
-from ._tasks import Task
+from ._tasks import Queue, Task, queue_names
 
 if TYPE_CHECKING:
     from ._app import TaskApp
@@ -413,7 +413,7 @@ class Worker:
         app: "TaskApp[Any]",
         http: httpx.AsyncClient,
         *,
-        queues: Sequence[str],
+        queues: Sequence[str | Queue],
         slots: int = 10,
         name: str | None = None,
         resources: Mapping[Any, Any] | None = None,
@@ -423,7 +423,9 @@ class Worker:
         self.id = new_id()
         self.name = name or socket.gethostname()
         self.client = WorkerClient(http)
-        self.queues = list(queues)
+        self.queues = queue_names(queues)
+        if not self.queues:
+            raise ConfigurationError("A worker needs at least one queue")
         self.tasks = {name: task for name, task in app.tasks.items() if task.options.queue in self.queues}
         self.slots = slots
         self._free = slots
@@ -433,8 +435,10 @@ class Worker:
         self.ready = asyncio.Event()
         """Set when the resources of the tasks are available."""
         self._given_resources = resources
-        if not self.tasks:
-            logger.warning("No declared task uses the queues %s", ", ".join(self.queues))
+        used = {task.options.queue for task in self.tasks.values()}
+        for queue in self.queues:
+            if queue not in used:
+                logger.warning("Worker %s serves the queue %r, but no declared task uses it", self.name, queue)
 
     def change_slots(self, change: int) -> None:
         """Free or use an execution slot."""
@@ -456,6 +460,7 @@ class Worker:
                     resources[id(task.app)] = self._given_resources[task.app]
                 else:
                     resources[id(task.app)] = await stack.enter_async_context(task.app.resources())
+            logger.info("Worker %s receives runs from the queues: %s", self.name, ", ".join(self.queues))
             self.ready.set()
             claims = asyncio.create_task(self._claim_regularly(resources))
             stopping = asyncio.create_task(self._stopping.wait())

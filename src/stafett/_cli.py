@@ -51,7 +51,7 @@ def _parser() -> argparse.ArgumentParser:
     worker = commands.add_parser("worker", help="Execute runs for a remote server")
     worker.add_argument("app", help="TaskApp with the tasks, for example myapp.tasks:tasks")
     worker.add_argument("--server", required=True, help="Address where the application mounts Stafett")
-    worker.add_argument("--queue", action="append", required=True, help="Queue to serve. Can be repeated")
+    worker.add_argument("--queue", action="append", required=True, help="Queue to receive runs from. Can be repeated")
     worker.add_argument("--token-file", type=Path, help=f"File with the token. Default: variable {TOKEN_VARIABLE}")
     worker.add_argument("--slots", type=int, default=10, help="Runs that execute at once (default: 10)")
     worker.add_argument("--name", help="Name of the worker (default: the host name)")
