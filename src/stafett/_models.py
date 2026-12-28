@@ -223,9 +223,10 @@ class WorkerInfo(_Record):
 
 
 class QueueStatistics(BaseModel):
-    """Load of one queue."""
+    """Priority and load of one queue."""
 
     queue: str
+    priority: int = 0
     waiting: int = 0
     scheduled: int = 0
     running: int = 0

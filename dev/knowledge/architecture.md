@@ -57,6 +57,17 @@ stateDiagram-v2
 
 When the lease ends, the recovery loop applies the rule of the task. See [record 0004](../adr/0004-confirm-a-run-before-its-code-executes.md).
 
+## Queues and priorities
+
+Each task has one queue, and each worker names the queues that it serves. A worker receives no run of another queue. When several runs can start, the server compares them in this order:
+
+1. The priority of the queue, from `TaskApp.queue`. A queue that is not declared has the priority 0.
+2. The priority of the run, from `start` or from the task.
+3. Child runs before other runs.
+4. The age of the run.
+
+The server reads the priority of a queue from its own declarations, not from those of a remote worker. See [record 0007](../adr/0007-compare-the-priority-of-queues-first.md).
+
 ## Events and schedules
 
 An event is saved first and processed afterwards. The processing inserts at most one row for each event and trigger, and inserts the run in the same transaction. Repeated processing therefore starts no second run. The runs that an event starts receive its context.
@@ -80,6 +91,7 @@ A schedule has a next time. In one transaction, the server locks the schedule, i
 - Interruptions: when the application is not reachable for longer than the lease, its workers stop their runs and the rule of each task applies.
 - Children: when a parent fails, its other children continue. Cancelling the parent also cancels them.
 - Concurrency keys: two parents that each hold a key which a child of the other one needs wait for each other. Set a `timeout` on such tasks.
+- Queues: runs in a queue with a low priority wait while queues with a higher priority always have waiting runs. A priority does not interrupt runs that execute. Use a separate worker for a queue that must always make progress.
 - Logs: a line can appear twice after a network failure.
 - Shutdown: a web server waits for open requests of remote workers and pages. Set a limit, for example `--timeout-graceful-shutdown 3` for uvicorn.
 - Number of waiting runs: the claim reads the waiting runs of its queues. In a test with 40,000 waiting runs on PostgreSQL, a claim took about 0.2 seconds.

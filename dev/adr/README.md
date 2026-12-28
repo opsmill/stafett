@@ -14,3 +14,4 @@ Do not rewrite an accepted record. When a decision changes, add a new record and
 | [0004](0004-confirm-a-run-before-its-code-executes.md) | Confirm a run before its code executes, and let the task decide about repetition |
 | [0005](0005-keep-a-waiting-parent-in-memory.md) | Keep a parent that waits for a child in the memory of its worker |
 | [0006](0006-accept-five-runtime-dependencies.md) | Accept five runtime dependencies |
+| [0007](0007-compare-the-priority-of-queues-first.md) | Compare the priority of queues before the priority of runs |

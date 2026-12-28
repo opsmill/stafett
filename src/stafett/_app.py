@@ -37,7 +37,7 @@ from ._models import (
 )
 from ._rules import EventPattern, InputMapping, Recurrence
 from ._server import Authorize, Server
-from ._tasks import Task, TaskOptions
+from ._tasks import Queue, Task, TaskOptions, queue_names
 from ._worker import InProcessTransport, Worker, headers
 from .auth import WorkerTokens
 from .delivery import DatabaseDelivery
@@ -65,6 +65,7 @@ class TaskApp(Generic[ResourcesT]):
     def __init__(self, lifespan: Callable[[], AbstractAsyncContextManager[ResourcesT]] | None = None) -> None:
         self.tasks: dict[str, Task[Any, Any]] = {}
         self.triggers: dict[str, CodeTrigger] = {}
+        self.queues: dict[str, Queue] = {}
         self._lifespan = lifespan
         self._server: Server | None = None
         self._api = Api(lambda: self._server)
@@ -75,11 +76,35 @@ class TaskApp(Generic[ResourcesT]):
 
     # Declarations
 
+    def queue(self, name: str, *, priority: int = 0) -> Queue:
+        """Declare a queue and its priority.
+
+        When a worker serves several queues, it receives the runs of the queue with the highest priority
+        first. The priorities of tasks and runs decide the order inside one queue. A queue that is not
+        declared has the priority 0.
+
+        Args:
+            name: Name of the queue. Declare `default` to change the priority of the default queue.
+            priority: Queues with a higher number are served first.
+        """
+        if name in self.queues:
+            raise TaskDefinitionError(f"A queue named {name!r} is already declared")
+        queue = Queue(name, priority)
+        self.queues[name] = queue
+        return queue
+
+    def _add_queue(self, queue: Queue) -> None:
+        known = self.queues.setdefault(queue.name, queue)
+        if known != queue:
+            raise TaskDefinitionError(
+                f"Queue {queue.name!r} is declared with the priorities {known.priority} and {queue.priority}"
+            )
+
     def task(
         self,
         *,
         name: str | None = None,
-        queue: str = "default",
+        queue: str | Queue = "default",
         timeout: float | None = None,
         retries: int = 0,
         retry_delay: float = 0,
@@ -92,7 +117,7 @@ class TaskApp(Generic[ResourcesT]):
 
         Args:
             name: Name of the task. The default is the name of the function.
-            queue: Queue from which a worker receives the runs.
+            queue: Queue from which a worker receives the runs, from `TaskApp.queue` or its name.
             timeout: Seconds that one attempt can take, including the time that it waits for children.
             retries: How many times the task is executed again after it raises an error.
             retry_delay: Seconds before each retry.
@@ -101,10 +126,12 @@ class TaskApp(Generic[ResourcesT]):
             concurrency: How many runs of this task can execute at once.
             concurrency_key: Name of an input. The limit then applies to each value of this input, and
                 is 1 by default.
-            priority: Runs with a higher number start first.
+            priority: Among the runs of the same queue, those with a higher number start first.
         """
+        if isinstance(queue, Queue):
+            self._add_queue(queue)
         options = TaskOptions(
-            queue=queue,
+            queue=queue.name if isinstance(queue, Queue) else queue,
             timeout=timeout,
             retries=retries,
             retry_delay=retry_delay,
@@ -149,11 +176,16 @@ class TaskApp(Generic[ResourcesT]):
         self.triggers[trigger_name] = CodeTrigger(trigger_name, pattern, start, inputs or {})
 
     def include(self, other: "TaskApp[Any]") -> None:
-        """Add the tasks and triggers of another TaskApp. Its tasks keep their own resources."""
+        """Add the tasks, triggers and queues of another TaskApp. Its tasks keep their own resources.
+
+        Both can declare the same queue, with the same priority.
+        """
         for kind, own, added in (("task", self.tasks, other.tasks), ("trigger", self.triggers, other.triggers)):
             duplicates = own.keys() & added.keys()
             if duplicates:
                 raise TaskDefinitionError(f"A {kind} named {min(duplicates)!r} is already declared")
+        for queue in other.queues.values():
+            self._add_queue(queue)
         self.tasks.update(other.tasks)
         self.triggers.update(other.triggers)
 
@@ -205,7 +237,7 @@ class TaskApp(Generic[ResourcesT]):
         self,
         *,
         worker: bool = True,
-        queues: Sequence[str] = ("default",),
+        queues: Sequence[str | Queue] = ("default",),
         slots: int = 10,
         grace_seconds: float = 10,
     ) -> AsyncGenerator[None]:
@@ -213,7 +245,8 @@ class TaskApp(Generic[ResourcesT]):
 
         Args:
             worker: Whether this process also executes tasks.
-            queues: Queues of the worker in this process. Name each queue that it must serve.
+            queues: Queues of the worker in this process. It receives runs of these queues only, so name
+                each queue that it must serve. Their priorities decide the order, not their position here.
             slots: How many runs the worker in this process executes at once.
             grace_seconds: How long runs can continue when the application stops.
         """
@@ -234,7 +267,7 @@ class TaskApp(Generic[ResourcesT]):
     async def in_process_worker(
         self,
         *,
-        queues: Sequence[str] = ("default",),
+        queues: Sequence[str | Queue] = ("default",),
         slots: int = 10,
         grace_seconds: float = 10,
         resources: Mapping[Any, Any] | None = None,
@@ -294,7 +327,7 @@ class TaskApp(Generic[ResourcesT]):
                 transaction of this session is committed.
             context: Data about the request, such as the user. Children inherit it.
             resource: What the run is about. It can be used as a filter.
-            priority: Replaces the priority of the task.
+            priority: Replaces the priority of the task. It does not change the priority of the queue.
             at: Earliest time of the start.
             start_within: The run fails when no worker starts it in this time.
             **kwargs: Its inputs.
@@ -540,14 +573,18 @@ class TaskApp(Generic[ResourcesT]):
         return await self._engine.list_workers()
 
     async def queue_statistics(self) -> list[QueueStatistics]:
-        """Return the number of open runs of each queue and the age of the oldest waiting run."""
+        """Return the priority, the number of open runs and the age of the oldest waiting run of each queue.
+
+        The queue with the highest priority is first. The list contains every declared queue, and each
+        other queue that has open runs.
+        """
         return await self._engine.queue_statistics()
 
     async def create_worker_token(
         self,
         name: str,
         *,
-        queues: Sequence[str],
+        queues: Sequence[str | Queue],
         tasks: Sequence[str] | None = None,
         start_tasks: Sequence[str] = (),
         events: Sequence[str] = (),
@@ -561,7 +598,9 @@ class TaskApp(Generic[ResourcesT]):
             start_tasks: Other tasks that it may start as children.
             events: Events that it may publish. A name can end with `*`.
         """
-        return await self._tokens().create(name, queues=queues, tasks=tasks, start_tasks=start_tasks, events=events)
+        return await self._tokens().create(
+            name, queues=queue_names(queues), tasks=tasks, start_tasks=start_tasks, events=events
+        )
 
     async def revoke_worker_token(self, name: str) -> None:
         """Revoke a worker token. The next request with it is refused."""

@@ -18,7 +18,7 @@ Stafett is a prototype. For now it has no repository tier and no code owners, so
 - Trigger: a rule that starts a task when an event matches.
 - Schedule: a rule that starts a task at a time, at an interval or with a cron expression.
 - Worker: the part that asks for runs and executes them, inside the application or on another machine.
-- Queue: a name that connects a task with the workers that can execute it.
+- Queue: a name that connects a task with the workers that can execute it. Its priority decides which queue a worker of several queues serves first.
 
 [Architecture](architecture.md) explains how these work together.
 

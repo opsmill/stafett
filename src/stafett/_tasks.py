@@ -2,14 +2,14 @@
 
 import inspect
 import json
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Generic, ParamSpec, TypeVar, get_type_hints
 
 from pydantic import PydanticUserError, TypeAdapter, ValidationError
 from pydantic_core import PydanticSerializationError
 
-from ._errors import InvalidInputError, TaskDefinitionError
+from ._errors import ConfigurationError, InvalidInputError, TaskDefinitionError
 from ._json import encode_json
 from ._models import JSONData, WorkerLostRule
 
@@ -36,6 +36,31 @@ RESERVED_NAMES = frozenset(
         "resource",
     }
 )
+
+
+_MAX_QUEUE_PRIORITY = 2**31 - 1  # The largest integer of the databases.
+
+
+@dataclass(frozen=True, slots=True)
+class Queue:
+    """A queue and its priority. Create one with `TaskApp.queue`."""
+
+    name: str
+    priority: int = 0
+    """A worker of several queues receives the runs of the queue with the highest number first."""
+
+    def __post_init__(self) -> None:
+        if not self.name or len(self.name) > 200:
+            raise TaskDefinitionError("The name of a queue must have 1 to 200 characters")
+        if abs(self.priority) > _MAX_QUEUE_PRIORITY:
+            raise TaskDefinitionError(f"The priority of queue {self.name!r} is too large")
+
+
+def queue_names(queues: Iterable[str | Queue]) -> list[str]:
+    """Return the name of each queue once, in the given order."""
+    if isinstance(queues, str | Queue):
+        raise ConfigurationError(f"queues must be a list, for example [{queues!r}]")
+    return list(dict.fromkeys(queue.name if isinstance(queue, Queue) else queue for queue in queues))
 
 
 @dataclass(frozen=True, slots=True)
