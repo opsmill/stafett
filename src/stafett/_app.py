@@ -279,7 +279,15 @@ class TaskApp(Generic[ResourcesT]):
             base_url="http://stafett/",
             headers=headers(f"Internal {server.internal_token}"),
         ) as http:
-            worker = Worker(self, http, queues=queues, slots=slots, name="in-process", resources=resources)
+            worker = Worker(
+                self,
+                http,
+                queues=queues,
+                slots=slots,
+                name="in-process",
+                resources=resources,
+                start_child_in_session=server.start_child_in_session,
+            )
             task = asyncio.create_task(worker.run(grace_seconds))
             ready = asyncio.create_task(worker.ready.wait())
             await asyncio.wait([task, ready], return_when=asyncio.FIRST_COMPLETED)

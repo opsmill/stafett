@@ -5,9 +5,11 @@ from datetime import timedelta
 from typing import Any
 
 import pytest
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from stafett import (
     ChildRunError,
+    ConfigurationError,
     DuplicateKeyError,
     InvalidInputError,
     RunCancelledError,
@@ -17,6 +19,7 @@ from stafett import (
     TaskApp,
 )
 from stafett.plugins import Storage
+from stafett.storage import PostgreSQLStorage, SQLiteStorage
 from stafett.testing import Clock
 
 from .helpers import WORKER, running
@@ -291,3 +294,48 @@ async def test_child_fails_when_no_worker_starts_it_in_time(storage: Storage, cl
         harness.clock.advance(timedelta(seconds=31))
 
         assert (await app.wait(run.id, 10)).result == "NotStarted"
+
+
+@pytest.mark.parametrize("commit", [True, False])
+async def test_child_in_a_session_exists_only_after_the_commit(
+    commit: bool, storage: SQLiteStorage | PostgreSQLStorage, clock: Clock
+) -> None:
+    app: TaskApp[Any] = TaskApp()
+
+    @app.task()
+    async def child(ctx: RunContext) -> str:
+        return "done"
+
+    @app.task()
+    async def parent(ctx: RunContext) -> str:
+        async with AsyncSession(storage.engine) as session:
+            started = await ctx.start(child, session=session)
+            if not commit:
+                await session.rollback()
+                return "nothing"
+            await session.commit()
+        return await started.result()
+
+    async with running(app, storage, clock), app.in_process_worker():
+        run = await app.start(parent, context={"tenant": "x"})
+        assert (await app.wait(run.id, 10)).result == ("done" if commit else "nothing")
+        children = await app.list_runs(task=child)
+        assert [(row.parent_id, row.context) for row in children] == ([(run.id, {"tenant": "x"})] if commit else [])
+
+
+async def test_only_the_worker_in_the_application_process_starts_a_child_in_a_session(
+    storage: SQLiteStorage | PostgreSQLStorage, clock: Clock
+) -> None:
+    app: TaskApp[Any] = TaskApp()
+
+    @app.task()
+    async def parent(ctx: RunContext) -> None:
+        async with AsyncSession(storage.engine) as session:
+            await ctx.start(parent, session=session)
+
+    async with running(app, storage, clock), app.in_process_worker() as worker:
+        worker.start_child_in_session = None  # As in a remote worker.
+        run = await app.wait((await app.start(parent)).id, 10)
+
+    assert run.error is not None
+    assert run.error.type == ConfigurationError.__name__

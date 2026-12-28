@@ -603,13 +603,14 @@ class Engine:
         task_name: str,
         inputs: Mapping[str, Any],
         start_within: timedelta | None = None,
+        session: Session | None = None,
     ) -> Run:
         """Start a child run, or return the child that already has this key."""
         task = self.registry.tasks.get(task_name)
         if task is None or not identity.may_start(task_name, task.options.queue):
             raise PermissionDeniedError(f"Worker {identity.name!r} may not start task {task_name!r}")
         values = task.bind_json(inputs)
-        async with self.transaction() as tx:
+        async with self.transaction(session) as tx:
             parent = await self._leased(tx, identity, run_id, attempt)
             if parent["cancel_requested"]:
                 raise RunCancelledError(f"Run {run_id} is being cancelled")

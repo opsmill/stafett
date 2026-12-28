@@ -5,13 +5,13 @@ import logging
 import secrets
 from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping
 from dataclasses import dataclass
-from datetime import datetime
-from typing import Literal
+from datetime import datetime, timedelta
+from typing import Any, Literal
 
 from pydantic import BaseModel
 from starlette.requests import Request
 
-from ._engine import EVENTS_SIGNAL, SCHEDULES_SIGNAL, Engine, Registry, run_signal
+from ._engine import EVENTS_SIGNAL, SCHEDULES_SIGNAL, Engine, Registry, Session, run_signal
 from ._errors import ConfigurationError, PermissionDeniedError
 from ._models import Run, RunUpdate, Settings
 from ._protocol import Assignment, ClaimRequest
@@ -193,6 +193,21 @@ class Server:
         await self.engine.stop_worker(identity, worker_id)
         if identity.name == IN_PROCESS_IDENTITY:
             self._stopped_workers.add(worker_id)
+
+    async def start_child_in_session(
+        self,
+        run: Run,
+        key: str,
+        task: str,
+        inputs: dict[str, Any],
+        start_within: timedelta | None,
+        session: Session,
+    ) -> Run:
+        """Start a child of a run of the worker in this process, in the transaction of the application."""
+        identity = WorkerIdentity(name=IN_PROCESS_IDENTITY, events=None)
+        return await self.engine.start_child(
+            identity, run.id, run.attempt, key, task, inputs, start_within, session=session
+        )
 
     async def wait_for_child(
         self,

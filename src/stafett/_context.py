@@ -11,6 +11,7 @@ from ._protocol import MAX_LOG_LENGTH, LogLine
 from ._tasks import Task
 
 if TYPE_CHECKING:
+    from ._engine import Session
     from ._worker import Execution
 
 P = ParamSpec("P")
@@ -104,6 +105,7 @@ class RunContext(Generic[ResourcesT]):
         *args: Any,  # noqa: ANN401
         key: str | None = None,
         start_within: timedelta | None = None,
+        session: "Session | None" = None,
         **kwargs: Any,  # noqa: ANN401
     ) -> ChildRun[T]:
         """Start a child run and continue without waiting.
@@ -113,11 +115,14 @@ class RunContext(Generic[ResourcesT]):
             *args: Its inputs.
             key: Identifies the child when this run is executed again. The default is the name of the task.
             start_within: The child fails when no worker starts it in this time.
+            session: The application's SQLAlchemy session or connection. The child then exists only if the
+                transaction of this session is committed. Commit it before you wait for the result. Only a
+                worker inside the application process can use it.
             **kwargs: Its inputs.
         """
         key = self._use_key("child", key or task.name)
         inputs = task.bind(args, kwargs)
-        run = await self._guard(self._execution.start_child(key, task.name, inputs, start_within))
+        run = await self._guard(self._execution.start_child(key, task.name, inputs, start_within, session))
         return ChildRun(self._execution, task, run)
 
     async def run(

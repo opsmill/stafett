@@ -135,6 +135,8 @@ async def back_up(ctx: RunContext, device: str) -> None:
     await start_or_find_job(ctx.checkpoint["job"])
 ```
 
+When a task writes to the database of your application and then starts a child, use one transaction for both: `child = await ctx.start(task, session=session)`, commit, then `await child.result()`. This needs a worker inside the application process.
+
 Do not put secrets in inputs, results, context, checkpoints, events or logs. Stafett saves them as plain text. A task can read a secret from the API of your application, which checks the request with `tasks.check_lease(run_id, attempt, worker=...)`.
 
 [Architecture](dev/knowledge/architecture.md) explains the design and the known limits.

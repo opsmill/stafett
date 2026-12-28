@@ -46,6 +46,9 @@ from ._tasks import Queue, Task, queue_names
 
 if TYPE_CHECKING:
     from ._app import TaskApp
+    from ._engine import Session
+
+    StartChildInSession = Callable[[Run, str, str, dict[str, Any], timedelta | None, Session], Awaitable[Run]]
 
 logger = logging.getLogger(__name__)
 
@@ -161,8 +164,20 @@ class Execution:
         """Save data for the next attempt before the function continues."""
         await self._send("/report", {"attempt": self.run.attempt, "checkpoint": data})
 
-    async def start_child(self, key: str, task: str, inputs: dict[str, Any], start_within: timedelta | None) -> Run:
-        """Start a child run."""
+    async def start_child(
+        self,
+        key: str,
+        task: str,
+        inputs: dict[str, Any],
+        start_within: timedelta | None,
+        session: "Session | None" = None,
+    ) -> Run:
+        """Start a child run, in the transaction of the application when it gives a session."""
+        if session is not None:
+            start = self._worker.start_child_in_session
+            if start is None:
+                raise ConfigurationError("Only a worker inside the application process can start a child in a session")
+            return await start(self.run, key, task, inputs, start_within, session)
         body: dict[str, Any] = {"attempt": self.run.attempt, "key": key, "task": task, "inputs": inputs}
         if start_within is not None:
             body["start_within_seconds"] = start_within.total_seconds()
@@ -424,6 +439,7 @@ class Worker:
         slots: int = 10,
         name: str | None = None,
         resources: Mapping[Any, Any] | None = None,
+        start_child_in_session: "StartChildInSession | None" = None,
     ) -> None:
         if slots < 1:
             raise ConfigurationError("A worker needs at least one slot")
@@ -442,6 +458,7 @@ class Worker:
         self.ready = asyncio.Event()
         """Set when the resources of the tasks are available."""
         self._given_resources = resources
+        self.start_child_in_session = start_child_in_session
         used = {task.options.queue for task in self.tasks.values()}
         for queue in self.queues:
             if queue not in used:
