@@ -1,7 +1,7 @@
 """What a task function receives."""
 
 from collections.abc import Mapping
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any, Generic, ParamSpec, TypeVar
 
 from ._errors import ChildRunError, DuplicateKeyError, LeaseLostError, RunCancelledError
@@ -51,6 +51,8 @@ class RunContext(Generic[ResourcesT]):
         """Identifier of the run. It stays the same when the run is executed again."""
         self.attempt: int = run.attempt
         """Number of this attempt. A value above 1 means that an earlier attempt can have done part of the work."""
+        self.checkpoint: Mapping[str, Any] | None = run.checkpoint
+        """What an earlier attempt saved last with `save_checkpoint`, or None."""
         self.context: Mapping[str, Any] = run.context
         """Context of the event or of the request that started the run. Children inherit it."""
         self.event: Event | None = event
@@ -79,34 +81,61 @@ class RunContext(Generic[ResourcesT]):
         self._progress = progress
         self._execution.report_progress(progress)
 
+    async def save_checkpoint(self, data: Mapping[str, Any]) -> None:
+        """Save data for the next attempt, and return when the server has saved it.
+
+        Call it before an action that must not happen twice, for example with the name of the object that the
+        action creates. When the run is executed again, `checkpoint` contains the data. Each call replaces the
+        previous data. Do not save secrets, because a checkpoint is stored as plain text.
+        """
+        saved = dict(data)
+        encode_json("The checkpoint", saved, self._execution.max_payload_bytes)
+        await self._guard(self._execution.save_checkpoint(saved))
+        self.checkpoint = saved
+
     def log(self, message: str, level: LogLevel = "info") -> None:
         """Add a line to the logs of the run. Do not log secrets, because logs are stored as plain text."""
         time: datetime = utc_now()
         self._execution.report_log(LogLine(time=time, level=level, message=clean_text(message, MAX_LOG_LENGTH)))
 
-    async def start(self, task: Task[P, T], *args: Any, key: str | None = None, **kwargs: Any) -> ChildRun[T]:  # noqa: ANN401
+    async def start(
+        self,
+        task: Task[P, T],
+        *args: Any,  # noqa: ANN401
+        key: str | None = None,
+        start_within: timedelta | None = None,
+        **kwargs: Any,  # noqa: ANN401
+    ) -> ChildRun[T]:
         """Start a child run and continue without waiting.
 
         Args:
             task: The task to start.
             *args: Its inputs.
             key: Identifies the child when this run is executed again. The default is the name of the task.
+            start_within: The child fails when no worker starts it in this time.
             **kwargs: Its inputs.
         """
         key = self._use_key("child", key or task.name)
         inputs = task.bind(args, kwargs)
-        run = await self._guard(self._execution.start_child(key, task.name, inputs))
+        run = await self._guard(self._execution.start_child(key, task.name, inputs, start_within))
         return ChildRun(self._execution, task, run)
 
-    async def run(self, task: Task[P, T], *args: Any, key: str | None = None, **kwargs: Any) -> T:  # noqa: ANN401
-        """Start a child run, wait for it and return its result.
+    async def run(
+        self,
+        task: Task[P, T],
+        *args: Any,  # noqa: ANN401
+        key: str | None = None,
+        start_within: timedelta | None = None,
+        **kwargs: Any,  # noqa: ANN401
+    ) -> T:
+        """Start a child run, wait for it and return its result. It accepts the options of `start`.
 
         While it waits, this run does not use an execution slot of its worker.
 
         Raises:
             ChildRunError: The child failed or was cancelled.
         """
-        return await (await self.start(task, *args, key=key, **kwargs)).result()
+        return await (await self.start(task, *args, key=key, start_within=start_within, **kwargs)).result()
 
     async def publish(
         self,

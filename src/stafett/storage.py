@@ -26,6 +26,7 @@ from sqlalchemy import (
     func,
     inspect,
     select,
+    text,
 )
 from sqlalchemy.dialects import postgresql, sqlite
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
@@ -36,7 +37,7 @@ from sqlalchemy.types import TypeDecorator
 from ._errors import ConfigurationError
 from .plugins import MULTIPLE_SERVERS, Storage
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 """Version of the tables that this version of Stafett needs."""
 
 DEFAULT_TABLE_PREFIX = "stafett_"
@@ -119,6 +120,7 @@ class Tables:
             Column("schedule_id", String(36)),
             Column("chain_length", Integer, nullable=False),
             Column("progress", _json()),
+            Column("checkpoint", _json()),
             Column("version", Integer, nullable=False),
             Column("created_at", UTCDateTime, nullable=False),
             Column("started_at", UTCDateTime),
@@ -257,9 +259,23 @@ def upgrade(connection: Connection, table_prefix: str = DEFAULT_TABLE_PREFIX, sc
             f"The Stafett tables have version {version}, but this version of Stafett supports {SCHEMA_VERSION}"
         )
     if version is None:
-        # Version 1. When version 2 exists, add an `if version < 2` block below instead of changing this one.
         tables.metadata.create_all(connection)
         connection.execute(tables.meta.insert().values(key="schema_version", value=str(SCHEMA_VERSION)))
+        return
+    # Add one block for each version, and do not change the earlier ones.
+    if version < 2:
+        _add_column(connection, tables.runs, "checkpoint")
+    if version < SCHEMA_VERSION:
+        statement = tables.meta.update().where(tables.meta.c.key == "schema_version")
+        connection.execute(statement.values(value=str(SCHEMA_VERSION)))
+
+
+def _add_column(connection: Connection, table: Table, name: str) -> None:
+    prepare = connection.dialect.identifier_preparer
+    kind = table.c[name].type.compile(dialect=connection.dialect)
+    connection.execute(
+        text(f"ALTER TABLE {prepare.format_table(table)} ADD COLUMN {prepare.format_column(table.c[name])} {kind}")
+    )
 
 
 def _read_version(connection: Connection, tables: Tables) -> int | None:

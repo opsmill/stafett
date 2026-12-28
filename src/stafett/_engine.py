@@ -488,8 +488,9 @@ class Engine:
         attempt: int,
         progress: Progress | None = None,
         logs: Sequence[Mapping[str, Any]] = (),
+        checkpoint: Mapping[str, Any] | None = None,
     ) -> bool:
-        """Confirm the attempt, renew its lease and save progress and logs. Return whether to cancel."""
+        """Confirm the attempt, renew its lease and save what it reports. Return whether to cancel."""
         async with self.transaction() as tx:
             row = await self._leased(tx, identity, run_id, attempt)
             changes: dict[str, Any] = {
@@ -507,6 +508,8 @@ class Engine:
                 )
                 await self._publish_run_event(tx, row, "started", {"attempt": attempt})
             changes.update(self._progress(progress))
+            if checkpoint is not None:
+                changes["checkpoint"] = self.check_json("The checkpoint", dict(checkpoint))
             await self._insert_logs(tx, run_id, attempt, logs)
             visible = bool(logs) or len(changes) > 1
             await self._update_run(tx, row, changes, visible=visible)
@@ -581,8 +584,25 @@ class Engine:
         recorded = (await tx.connection.execute(statement)).scalar()
         return recorded == outcome or (recorded == "cancelled" and outcome == "failed")
 
+    async def check_lease(self, worker_name: str, run_id: str, attempt: int, session: Session | None = None) -> Run:
+        """Return the run if this attempt still executes. Otherwise raise `LeaseLostError`."""
+        identity = WorkerIdentity(name=worker_name)
+        if session is None:
+            async with self.storage.read() as connection:
+                tx = Transaction(connection, self.clock())
+                return _run(await self._leased(tx, identity, run_id, attempt, lock=False))
+        async with self.transaction(session) as tx:
+            return _run(await self._leased(tx, identity, run_id, attempt))
+
     async def start_child(
-        self, identity: WorkerIdentity, run_id: str, attempt: int, key: str, task_name: str, inputs: Mapping[str, Any]
+        self,
+        identity: WorkerIdentity,
+        run_id: str,
+        attempt: int,
+        key: str,
+        task_name: str,
+        inputs: Mapping[str, Any],
+        start_within: timedelta | None = None,
     ) -> Run:
         """Start a child run, or return the child that already has this key."""
         task = self.registry.tasks.get(task_name)
@@ -604,6 +624,7 @@ class Engine:
                 parent=parent,
                 child_key=key,
                 chain_length=parent["chain_length"],
+                start_within=start_within,
             )
             if child is not None:
                 return child
@@ -626,6 +647,8 @@ class Engine:
                 "concurrency_key": concurrency_key,
                 "concurrency_limit": concurrency_limit,
                 "available_at": tx.now,
+                "start_before": tx.now + start_within if start_within else None,
+                "checkpoint": None,
                 "failures": 0,
                 "losses": 0,
                 "cancel_requested": False,

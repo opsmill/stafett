@@ -52,10 +52,14 @@ stateDiagram-v2
 1. `start` inserts the run. With `session=`, the run is part of the transaction of the application.
 2. A worker waits in a request for up to 20 seconds. The delivery plugin wakes up this request, and the server claims a run in the database.
 3. The worker sends a first report, which confirms that the code is about to execute. After that it executes the function.
-4. The worker sends a report every 5 seconds, or sooner when progress or logs change. Each report renews the lease of 45 seconds. The answer tells the worker if a user cancelled the run.
+4. The worker sends a report every 5 seconds, or sooner when progress or logs change. Each report renews the lease of 45 seconds. `ctx.save_checkpoint` sends a report at once and waits for the answer, so the next attempt receives the data. The answer tells the worker if a user cancelled the run.
 5. The worker sends the result. The state, the attempt and the event `stafett.run.succeeded` are saved in one transaction.
 
 When the lease ends, the recovery loop applies the rule of the task. See [record 0004](../adr/0004-confirm-a-run-before-its-code-executes.md).
+
+## Calls from a task to the application
+
+A task on a remote worker can call the API of the application, for example to read a secret. The application checks the call with `TaskApp.check_lease`. It accepts only the current attempt, from the worker that executes it, during its lease. With `session=`, it locks the run until the transaction of the application ends, so the recovery loop cannot give the run to another worker in between. See [record 0008](../adr/0008-let-the-application-check-the-lease-of-a-run.md).
 
 ## Queues and priorities
 

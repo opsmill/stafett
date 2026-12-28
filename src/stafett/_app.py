@@ -38,7 +38,7 @@ from ._models import (
 from ._rules import EventPattern, InputMapping, Recurrence
 from ._server import Authorize, Server
 from ._tasks import Queue, Task, TaskOptions, queue_names
-from ._worker import InProcessTransport, Worker, headers
+from ._worker import InProcessTransport, Worker, headers, http_client
 from .auth import WorkerTokens
 from .delivery import DatabaseDelivery
 from .plugins import Delivery, Storage, WorkerAuth
@@ -293,6 +293,53 @@ class TaskApp(Generic[ResourcesT]):
                 worker.stop()
                 await task
 
+    async def work(
+        self,
+        server: str,
+        *,
+        token: str | Callable[[], str],
+        queues: Sequence[str | Queue],
+        slots: int = 10,
+        name: str | None = None,
+        grace_seconds: float = 30,
+        stop: asyncio.Event | None = None,
+    ) -> None:
+        """Execute runs for a remote server, inside a program that also does other work.
+
+        The command `stafett worker` does the same in a process of its own. The program does not call `configure`.
+
+        Args:
+            server: Address where the application mounts Stafett.
+            token: The worker token, or a function that returns it. The function is called for each request,
+                so a program can read a token that changes, for example from a file. A new token must have the
+                same worker name, because the server compares the name with the one that received the run.
+            queues: Queues from which the worker receives runs.
+            slots: How many runs the worker executes at once.
+            name: Name of the worker. The default is the host name.
+            grace_seconds: How long runs can continue after `stop`. Later, they are returned to the server.
+            stop: Set it to stop the worker. Without it, cancel the call.
+
+        Raises:
+            PermissionDeniedError: The server refused the token or a queue.
+            ConfigurationError: The server supports another version of the worker API.
+        """
+        async with http_client(server, token) as http:
+            worker = Worker(self, http, queues=queues, slots=slots, name=name)
+            if stop is None:
+                await worker.run(grace_seconds)
+                return
+
+            async def stop_worker() -> None:
+                await stop.wait()
+                worker.stop()
+
+            stopping = asyncio.create_task(stop_worker())
+            try:
+                await worker.run(grace_seconds)
+            finally:
+                stopping.cancel()
+                await asyncio.wait([stopping])
+
     def _configured(self) -> Server:
         if self._server is None:
             raise ConfigurationError("Call TaskApp.configure first")
@@ -418,6 +465,24 @@ class TaskApp(Generic[ResourcesT]):
     def follow(self, run_id: str) -> AsyncGenerator[RunUpdate]:
         """Yield the current run at once, then each change, until the run is finished."""
         return self._configured().follow(run_id)
+
+    async def check_lease(self, run_id: str, attempt: int, *, worker: str, session: Session | None = None) -> Run:
+        """Return a run if this attempt of it still executes on this worker.
+
+        A task on a remote worker can call the application's own API, for example to read a secret that must not
+        be an input. The application calls this method there, so that a worker which lost the run changes nothing.
+
+        Args:
+            run_id: The run, from `ctx.run_id`.
+            attempt: The attempt, from `ctx.attempt`.
+            worker: Name of the worker identity that sent the request, from the application's own authentication.
+            session: The application's SQLAlchemy session or connection. The run then keeps its state until the
+                transaction of this session ends, so what the transaction writes belongs to this attempt.
+
+        Raises:
+            LeaseLostError: The run is finished, was given to another worker, or its lease ended.
+        """
+        return await self._engine.check_lease(worker, run_id, attempt, session)
 
     async def cancel(self, run_id: str) -> Run:
         """Cancel a run and its unfinished descendants.

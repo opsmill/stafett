@@ -15,7 +15,7 @@ from sqlalchemy.ext.asyncio import create_async_engine
 from starlette.applications import Starlette
 from starlette.routing import Mount
 
-from stafett import Run, RunState, Settings, TaskApp
+from stafett import PermissionDeniedError, Run, RunState, Settings, TaskApp
 from stafett._cli import main
 from stafett.auth import WorkerTokens
 from stafett.storage import SQLStorage
@@ -140,3 +140,25 @@ def test_wrong_application_path(app: str, monkeypatch: pytest.MonkeyPatch, capsy
 
     assert main(["worker", app, "--server", "http://localhost:1", "--queue", "agent"]) == 1
     assert capsys.readouterr().err.startswith("stafett: ")
+
+
+async def test_embedded_worker_reads_the_token_for_each_request(address: str) -> None:
+    value = await remote_tasks.create_worker_token("agent", queues=["agent"])
+    reads: list[str] = []
+    stop = asyncio.Event()
+
+    def token() -> str:
+        reads.append(value)
+        return value
+
+    working = asyncio.create_task(remote_tasks.work(address, token=token, queues=["agent"], stop=stop))
+    assert (await remote_tasks.wait((await remote_tasks.start(echo, "one")).id, 20)).result == "one"
+    stop.set()
+    await asyncio.wait_for(working, 10)
+
+    assert len(reads) >= 4  # Claim, confirmation, completion and stop.
+
+
+async def test_embedded_worker_raises_when_the_token_is_refused(address: str) -> None:
+    with pytest.raises(PermissionDeniedError):
+        await asyncio.wait_for(remote_tasks.work(address, token="wrong", queues=["agent"]), 10)

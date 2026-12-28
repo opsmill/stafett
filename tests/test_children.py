@@ -1,6 +1,7 @@
 import asyncio
 import contextlib
 from collections import Counter
+from datetime import timedelta
 from typing import Any
 
 import pytest
@@ -268,3 +269,25 @@ async def test_children_start_before_new_work(example: Example, storage: Storage
         child = await harness.engine.start_child(WORKER, parent.id, 1, "create", "create", {"name": "a"})
 
         assert (await harness.claimed()).id == child.id
+
+
+async def test_child_fails_when_no_worker_starts_it_in_time(storage: Storage, clock: Clock) -> None:
+    app: TaskApp[Any] = TaskApp()
+
+    @app.task(queue="agent")
+    async def on_agent(ctx: RunContext) -> None: ...
+
+    @app.task()
+    async def parent(ctx: RunContext) -> str:
+        with pytest.raises(ChildRunError) as caught:
+            await ctx.run(on_agent, start_within=timedelta(seconds=30))
+        return caught.value.error["type"] if caught.value.error else ""
+
+    async with running(app, storage, clock, maintenance=True) as harness, app.in_process_worker():
+        run = await app.start(parent)
+        async with asyncio.timeout(10):
+            while not await app.list_runs(task=on_agent):  # noqa: ASYNC110 - the parent creates the child
+                await asyncio.sleep(0.02)
+        harness.clock.advance(timedelta(seconds=31))
+
+        assert (await app.wait(run.id, 10)).result == "NotStarted"
