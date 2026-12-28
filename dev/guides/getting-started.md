@@ -16,6 +16,13 @@
    uv run invoke check
    ```
 
+   The tests start their own database servers:
+
+   - PostgreSQL needs the installed server programs, `initdb` and `pg_ctl`.
+   - Redis uses the installed `redis-server`. Without this program, the tests start a Redis container with [Testcontainers](https://testcontainers-python.readthedocs.io/), which needs Docker.
+
+   On your computer, the tests of a server that is not available are skipped. In CI, the Redis tests fail when Docker is not available.
+
 [Vale](https://vale.sh/docs/install) checks spelling and product names. It is a separate program, so `invoke check` does not run it. CI does. To run it on your computer, install it, then run `uv run invoke lint-prose`.
 
 ## Submit a change

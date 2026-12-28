@@ -69,6 +69,7 @@ dev = [
     "ruff",
     "rumdl",
     "stafett[postgres,redis,sqlite]",
+    "testcontainers[redis]>=4.16.0",
     "towncrier",
     "ty",
     "uvicorn>=0.58.0",

@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.pool import NullPool
+from testcontainers.community.redis import RedisContainer
 
 from stafett.plugins import Storage
 from stafett.storage import SQLStorage
@@ -64,15 +65,33 @@ def postgres_url() -> Generator[str]:
         shutil.rmtree(directory, ignore_errors=True)
 
 
+def _docker_is_available() -> bool:
+    program = shutil.which("docker")
+    return program is not None and subprocess.run([program, "info"], capture_output=True, check=False).returncode == 0
+
+
+def _redis_container() -> Generator[str]:
+    # In CI, a missing Docker must cause an error, because a skipped test would hide that Redis is not checked.
+    if not os.environ.get("CI") and not _docker_is_available():
+        pytest.skip("Neither redis-server nor Docker is available")
+    with RedisContainer("redis:7.4-alpine") as container:
+        yield f"redis://{container.get_container_host_ip()}:{container.get_exposed_port(6379)}/0"
+
+
 @pytest.fixture(scope="session")
 def redis_url() -> Generator[str]:
-    """Address of a Redis server. Set STAFETT_TEST_REDIS_URL to use an existing one."""
+    """Address of a Redis server.
+
+    Set STAFETT_TEST_REDIS_URL to use an existing one. Without it, the tests start the installed `redis-server`, or a
+    container if this program is not installed.
+    """
     if url := os.environ.get("STAFETT_TEST_REDIS_URL"):
         yield url
         return
     program = shutil.which("redis-server")
     if program is None:
-        pytest.skip("redis-server is not installed")
+        yield from _redis_container()
+        return
     port = _free_port()
     with subprocess.Popen(
         [program, "--port", str(port), "--save", "", "--appendonly", "no"], stdout=subprocess.DEVNULL

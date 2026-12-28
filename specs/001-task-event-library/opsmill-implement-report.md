@@ -52,5 +52,4 @@ Documented in `dev/knowledge/architecture.md`, not fixed:
 ## Next steps
 
 1. Open a pull request and check the result of CI.
-2. Install Redis in the CI workflow. The workflow does not install it, so the Redis tests are skipped where `redis-server` is missing.
-3. Try Stafett in one OpsMill application.
+2. Try Stafett in one OpsMill application.
