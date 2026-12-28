@@ -6,4 +6,11 @@ Name each file `nnnn-title.md`, with a four-digit number and a lowercase title, 
 
 Do not rewrite an accepted record. When a decision changes, add a new record and link it from the old one.
 
-No decision has been recorded yet.
+| Record | Decision |
+| --- | --- |
+| [0001](0001-keep-all-state-in-the-sql-database.md) | Keep all state in the SQL database of the application |
+| [0002](0002-use-the-http-api-for-every-worker.md) | Use the HTTP API for every worker, also inside the application |
+| [0003](0003-use-delivery-plugins-only-as-notifications.md) | Use delivery plugins only as notifications |
+| [0004](0004-confirm-a-run-before-its-code-executes.md) | Confirm a run before its code executes, and let the task decide about repetition |
+| [0005](0005-keep-a-waiting-parent-in-memory.md) | Keep a parent that waits for a child in the memory of its worker |
+| [0006](0006-accept-five-runtime-dependencies.md) | Accept five runtime dependencies |
