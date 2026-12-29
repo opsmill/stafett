@@ -107,6 +107,12 @@ A remote worker names them on the command line:
 uv run stafett worker myapp.tasks:tasks --server https://myapp.example.com/tasks --queue urgent --queue reports
 ```
 
+A program that also does other work can run the worker itself:
+
+```python
+await tasks.work("https://myapp.example.com/tasks", token=read_token, queues=["urgent"], stop=stop)
+```
+
 A worker of several queues receives the runs of the queue with the highest priority first. The `priority` of a task or of `start` decides the order inside one queue. While `urgent` always has waiting runs, the same worker starts no run of `reports`. Start a separate worker for a queue that must always make progress.
 
 `tasks.queue_statistics()` returns the priority and the waiting runs of each queue, and `tasks.list_workers()` returns the queues of each worker.
@@ -119,7 +125,19 @@ The code of a run can execute more than once, so each task states what Stafett d
 - `on_worker_lost="retry"` executes the run again. Use it when a repetition is safe.
 - `on_worker_lost="wait_for_operator"` keeps the run until a person decides.
 
-Do not put secrets in inputs, results, context, events or logs. Stafett saves them as plain text.
+A task with the rule `retry` can save what it has started, so that the next attempt continues instead of starting it twice:
+
+```python
+@tasks.task(on_worker_lost="retry")
+async def back_up(ctx: RunContext, device: str) -> None:
+    if ctx.checkpoint is None:
+        await ctx.save_checkpoint({"job": f"{device}-{ctx.run_id}"})
+    await start_or_find_job(ctx.checkpoint["job"])
+```
+
+When a task writes to the database of your application and then starts a child, use one transaction for both: `child = await ctx.start(task, session=session)`, commit, then `await child.result()`. This needs a worker inside the application process.
+
+Do not put secrets in inputs, results, context, checkpoints, events or logs. Stafett saves them as plain text. A task can read a secret from the API of your application, which checks the request with `tasks.check_lease(run_id, attempt, worker=...)`.
 
 [Architecture](dev/knowledge/architecture.md) explains the design and the known limits.
 

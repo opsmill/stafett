@@ -7,8 +7,9 @@ import random
 import socket
 import time
 import traceback
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Generator, Mapping, Sequence
 from contextlib import AsyncExitStack
+from datetime import timedelta
 from importlib.metadata import version
 from typing import TYPE_CHECKING, Any, Literal, TypeVar
 from urllib.parse import urlsplit
@@ -45,6 +46,9 @@ from ._tasks import Queue, Task, queue_names
 
 if TYPE_CHECKING:
     from ._app import TaskApp
+    from ._engine import Session
+
+    StartChildInSession = Callable[[Run, str, str, dict[str, Any], timedelta | None, Session], Awaitable[Run]]
 
 logger = logging.getLogger(__name__)
 
@@ -156,9 +160,27 @@ class Execution:
             self.cancel(reason)
         return asyncio.CancelledError()
 
-    async def start_child(self, key: str, task: str, inputs: dict[str, Any]) -> Run:
-        """Start a child run."""
-        body = {"attempt": self.run.attempt, "key": key, "task": task, "inputs": inputs}
+    async def save_checkpoint(self, data: dict[str, Any]) -> None:
+        """Save data for the next attempt before the function continues."""
+        await self._send("/report", {"attempt": self.run.attempt, "checkpoint": data})
+
+    async def start_child(
+        self,
+        key: str,
+        task: str,
+        inputs: dict[str, Any],
+        start_within: timedelta | None,
+        session: "Session | None" = None,
+    ) -> Run:
+        """Start a child run, in the transaction of the application when it gives a session."""
+        if session is not None:
+            start = self._worker.start_child_in_session
+            if start is None:
+                raise ConfigurationError("Only a worker inside the application process can start a child in a session")
+            return await start(self.run, key, task, inputs, start_within, session)
+        body: dict[str, Any] = {"attempt": self.run.attempt, "key": key, "task": task, "inputs": inputs}
+        if start_within is not None:
+            body["start_within_seconds"] = start_within.total_seconds()
         return Run.model_validate_json(await self._send("/children", body))
 
     async def wait_for_child(self, child_id: str) -> Run:
@@ -417,6 +439,7 @@ class Worker:
         slots: int = 10,
         name: str | None = None,
         resources: Mapping[Any, Any] | None = None,
+        start_child_in_session: "StartChildInSession | None" = None,
     ) -> None:
         if slots < 1:
             raise ConfigurationError("A worker needs at least one slot")
@@ -435,6 +458,7 @@ class Worker:
         self.ready = asyncio.Event()
         """Set when the resources of the tasks are available."""
         self._given_resources = resources
+        self.start_child_in_session = start_child_in_session
         used = {task.options.queue for task in self.tasks.values()}
         for queue in self.queues:
             if queue not in used:
@@ -565,7 +589,19 @@ class InProcessTransport(httpx.AsyncBaseTransport):
             await asyncio.wait(self._requests, timeout=_REQUEST_SECONDS)
 
 
-def http_client(server: str, token: str) -> httpx.AsyncClient:
+class _TokenAuth(httpx.Auth):
+    """Reads the token for each request, so that a replaced token is used at once."""
+
+    def __init__(self, token: Callable[[], str]) -> None:
+        self._token = token
+
+    def auth_flow(self, request: httpx.Request) -> Generator[httpx.Request, httpx.Response]:
+        """Add the token to a request."""
+        request.headers["Authorization"] = f"Bearer {self._token()}"
+        yield request
+
+
+def http_client(server: str, token: str | Callable[[], str]) -> httpx.AsyncClient:
     """Return a client for a remote server."""
     url = urlsplit(server)
     if url.scheme not in ("http", "https") or not url.hostname:
@@ -574,7 +610,12 @@ def http_client(server: str, token: str) -> httpx.AsyncClient:
         logger.warning("The connection to %s is not encrypted, so others can read the worker token", url.hostname)
     # Each waiting parent keeps one connection open.
     limits = httpx.Limits(max_connections=None, max_keepalive_connections=20)
-    return httpx.AsyncClient(base_url=server.rstrip("/") + "/", headers=headers(f"Bearer {token}"), limits=limits)
+    return httpx.AsyncClient(
+        base_url=server.rstrip("/") + "/",
+        headers={PROTOCOL_HEADER: str(PROTOCOL_VERSION)},
+        auth=_TokenAuth((lambda: token) if isinstance(token, str) else token),
+        limits=limits,
+    )
 
 
 def headers(authorization: str) -> dict[str, str]:

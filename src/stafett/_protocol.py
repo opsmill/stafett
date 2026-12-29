@@ -52,6 +52,7 @@ class ReportRequest(_Request):
 
     attempt: int
     progress: Progress | None = None
+    checkpoint: dict[str, Any] | None = None
     logs: Annotated[list[LogLine], Field(max_length=MAX_LOGS)] = Field(default_factory=list)
 
 
@@ -84,6 +85,7 @@ class ChildRequest(_Request):
     key: Key
     task: Name
     inputs: dict[str, Any]
+    start_within_seconds: Annotated[float, Field(gt=0)] | None = None
 
 
 class ChildWaitRequest(_Request):

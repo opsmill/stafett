@@ -5,7 +5,7 @@ import inspect
 import logging
 from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping
 from contextlib import asynccontextmanager
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Annotated, Any, TypeVar
 
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
@@ -240,6 +240,7 @@ async def _report(server: Server, request: Request, identity: WorkerIdentity) ->
         body.attempt,
         body.progress,
         [log.model_dump() for log in body.logs],
+        body.checkpoint,
     )
     return _model(ReportResponse(cancel_requested=cancel))
 
@@ -261,8 +262,11 @@ async def _complete(server: Server, request: Request, identity: WorkerIdentity) 
 
 async def _start_child(server: Server, request: Request, identity: WorkerIdentity) -> Response:
     body = await _body(server, request, ChildRequest)
-    run_id = request.path_params["run_id"]
-    return _model(await server.engine.start_child(identity, run_id, body.attempt, body.key, body.task, body.inputs))
+    start_within = None if body.start_within_seconds is None else timedelta(seconds=body.start_within_seconds)
+    child = await server.engine.start_child(
+        identity, request.path_params["run_id"], body.attempt, body.key, body.task, body.inputs, start_within
+    )
+    return _model(child)
 
 
 async def _wait_for_child(server: Server, request: Request, identity: WorkerIdentity) -> Response:

@@ -12,7 +12,6 @@ from pathlib import Path
 
 from ._app import TaskApp
 from ._errors import ConfigurationError, StafettError
-from ._worker import Worker, http_client
 
 TOKEN_VARIABLE = "STAFETT_WORKER_TOKEN"
 
@@ -37,12 +36,20 @@ def _token(file: Path | None) -> str:
 
 async def _work(arguments: argparse.Namespace) -> None:
     app = _load(arguments.app)
-    async with http_client(arguments.server, _token(arguments.token_file)) as http:
-        worker = Worker(app, http, queues=arguments.queue, slots=arguments.slots, name=arguments.name)
-        loop = asyncio.get_running_loop()
-        for number in (signal.SIGINT, signal.SIGTERM):
-            loop.add_signal_handler(number, worker.stop)
-        await worker.run(arguments.grace)
+    token = _token(arguments.token_file)
+    stop = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    for number in (signal.SIGINT, signal.SIGTERM):
+        loop.add_signal_handler(number, stop.set)
+    await app.work(
+        arguments.server,
+        token=token,
+        queues=arguments.queue,
+        slots=arguments.slots,
+        name=arguments.name,
+        grace_seconds=arguments.grace,
+        stop=stop,
+    )
 
 
 def _parser() -> argparse.ArgumentParser:

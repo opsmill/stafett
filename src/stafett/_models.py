@@ -109,6 +109,8 @@ class Run(_Record):
     worker_id: str | None = None
     cancel_requested: bool
     progress: Progress = Field(default_factory=Progress)
+    checkpoint: dict[str, Any] | None = None
+    """What the task saved last with `ctx.save_checkpoint`."""
     created_at: datetime
     available_at: datetime
     start_before: datetime | None = None

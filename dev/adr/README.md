@@ -15,3 +15,5 @@ Do not rewrite an accepted record. When a decision changes, add a new record and
 | [0005](0005-keep-a-waiting-parent-in-memory.md) | Keep a parent that waits for a child in the memory of its worker |
 | [0006](0006-accept-five-runtime-dependencies.md) | Accept five runtime dependencies |
 | [0007](0007-compare-the-priority-of-queues-first.md) | Compare the priority of queues before the priority of runs |
+| [0008](0008-let-the-application-check-the-lease-of-a-run.md) | Let the application check the lease of a run |
+| [0009](0009-save-checkpoints-with-the-run.md) | Save checkpoints with the run |
