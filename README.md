@@ -4,6 +4,8 @@ Stafett is a Python library that adds async tasks, events and schedules to any a
 
 Stafett is a prototype, and its public API can still change.
 
+*Stafett* is the Swedish word for a relay race: work passes from one worker to the next.
+
 A team adds Stafett to its application to do work outside of web requests:
 
 - Execute tasks in the application process or on a remote machine that has no database access.
