@@ -4,10 +4,12 @@ version = "0.1.0"
 description = "Python library that adds async tasks, events and schedules to any application, without a separate orchestration service."
 authors = [{ name = "OpsMill", email = "info@opsmill.com" }]
 readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
 requires-python = ">=3.11"
 keywords = ["async", "events", "schedules", "tasks"]
 classifiers = [
-    "Development Status :: 1 - Planning",
+    "Development Status :: 2 - Pre-Alpha",
     "Framework :: AsyncIO",
     "Intended Audience :: Developers",
     "Programming Language :: Python :: 3 :: Only",
@@ -26,6 +28,7 @@ dependencies = [
 ]
 
 [project.urls]
+Changelog = "https://github.com/opsmill/stafett/blob/main/CHANGELOG.md"
 Repository = "https://github.com/opsmill/stafett"
 
 [project.optional-dependencies]
