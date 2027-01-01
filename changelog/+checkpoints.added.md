@@ -1,1 +1,0 @@
-Save data for the next attempt of a run with `await ctx.save_checkpoint(...)`, and read it from `ctx.checkpoint`. The tables have a new version, so call `stafett.storage.upgrade` from a new migration.

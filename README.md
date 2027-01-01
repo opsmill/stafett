@@ -4,6 +4,8 @@ Stafett is a Python library that adds async tasks, events and schedules to any a
 
 Stafett is a prototype, and its public API can still change.
 
+*Stafett* is the Swedish word for a relay race: work passes from one worker to the next.
+
 A team adds Stafett to its application to do work outside of web requests:
 
 - Execute tasks in the application process or on a remote machine that has no database access.
@@ -19,10 +21,10 @@ A team adds Stafett to its application to do work outside of web requests:
 
 ## Add a task to a FastAPI application
 
-Stafett is not published on PyPI yet. Install it from the repository, with the driver of your database:
+Install Stafett from PyPI with the driver of your database, `sqlite` or `postgres`:
 
 ```bash
-uv add "stafett[sqlite] @ git+https://github.com/opsmill/stafett"
+uv add "stafett[sqlite]"
 ```
 
 ```python
@@ -75,7 +77,7 @@ async def check(device: str) -> str:
     return run.id
 ```
 
-Without an `authorize` function, the mounted API refuses every user. The [example application](examples/fleet/README.md) shows permissions, a page with live progress, a remote worker and tests.
+Without an `authorize` function, the mounted API refuses every user. The [example application](https://github.com/opsmill/stafett/blob/main/examples/fleet/README.md) shows permissions, a page with live progress, a remote worker and tests.
 
 ## Separate and prioritize work with queues
 
@@ -139,7 +141,7 @@ When a task writes to the database of your application and then starts a child, 
 
 Do not put secrets in inputs, results, context, checkpoints, events or logs. Stafett saves them as plain text. A task can read a secret from the API of your application, which checks the request with `tasks.check_lease(run_id, attempt, worker=...)`.
 
-[Architecture](dev/knowledge/architecture.md) explains the design and the known limits.
+[Architecture](https://github.com/opsmill/stafett/blob/main/dev/knowledge/architecture.md) explains the design and the known limits.
 
 ## Development
 
@@ -155,4 +157,8 @@ Run the linters and the tests:
 uv run invoke check
 ```
 
-[Getting started](dev/guides/getting-started.md) explains how to submit a change. AI coding agents read their instructions from [AGENTS.md](AGENTS.md).
+[Getting started](https://github.com/opsmill/stafett/blob/main/dev/guides/getting-started.md) explains how to submit a change. AI coding agents read their instructions from [AGENTS.md](https://github.com/opsmill/stafett/blob/main/AGENTS.md).
+
+## License
+
+Stafett is available under the [Apache License 2.0](https://github.com/opsmill/stafett/blob/main/LICENSE).

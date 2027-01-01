@@ -29,6 +29,7 @@ Run `uv run invoke check` before you report a change as complete. If it fails, f
 - `changelog/`: one file for each change that users notice.
 - `dev/`: the reference for contributors. Read the file that matches your task:
   - `dev/guides/getting-started.md`: set up the repository and submit a change.
+  - `dev/guides/releasing.md`: prepare a version and publish it on PyPI.
   - `dev/guides/spec-kit.md`: prepare and implement a feature with Spec Kit.
   - `dev/guidelines/python.md`: conventions for Python code and tests.
   - `dev/knowledge/architecture.md`: the parts of Stafett, the life of a run and the known limits.

@@ -8,6 +8,8 @@ Stafett is a Python library that adds async tasks, events and schedules to any a
 
 Stafett is a prototype. For now it has no repository tier and no code owners, so it has no `CODEOWNERS` file.
 
+The license is Apache-2.0.
+
 ## Terms
 
 - Task: an async function that Stafett can execute in the background.
@@ -24,7 +26,6 @@ Stafett is a prototype. For now it has no repository tier and no code owners, so
 
 ## What is not known yet
 
-- The license.
 - Which application of OpsMill uses Stafett first.
 - When the public API is stable.
 - Whether workers get their own package, without the dependencies of the server part.
